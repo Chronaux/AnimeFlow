@@ -54,6 +54,9 @@ fun AnimeFlowApp() {
     BackHandler(page !is Page.Home, onBack = goBack)
 
     Scaffold(containerColor = PageBg,
+        // Let the video occupy the whole window when system bars are hidden.
+        contentWindowInsets = if (page is Page.Player) WindowInsets(0, 0, 0, 0)
+            else ScaffoldDefaults.contentWindowInsets,
         bottomBar = {
             if (page == Page.Home || page == Page.Favorites) {
                 NavigationBar(containerColor = SurfaceOne) {
