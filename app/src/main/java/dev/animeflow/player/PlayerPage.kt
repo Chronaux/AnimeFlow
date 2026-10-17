@@ -270,11 +270,10 @@ private fun EmbeddedPlayer(
     var textDisabled by remember(exo) { mutableStateOf(false) }
     var qualityLabel by remember(exo) { mutableStateOf("Авто") }
     var decodedHeight by remember(exo) { mutableIntStateOf(0) }
-    var audioLabel by remember(exo) { mutableStateOf("Японский · авто") }
     var subtitleLabel by remember(exo) { mutableStateOf("English · авто") }
-    var subMenu by remember(exo) { mutableStateOf(false) }
-    var qualityMenu by remember(exo) { mutableStateOf(false) }
-    var audioMenu by remember(exo) { mutableStateOf(false) }
+    var settingsMenu by remember(exo) { mutableStateOf(false) }
+    var settingsSection by remember(exo) { mutableStateOf("root") }
+    var speed by remember(exo) { mutableFloatStateOf(1f) }
 
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
@@ -343,13 +342,177 @@ private fun EmbeddedPlayer(
                     useController = true
                     setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                     setKeepContentOnPlayerReset(true)
-                    // PlayerView also renders SubtitleView over the video.
                     subtitleView?.setApplyEmbeddedStyles(true)
+                    // Hide the stock settings popup; the overlay below provides
+                    // a complete and consistent Media3 settings menu.
+                    findViewById<android.view.View>(androidx.media3.ui.R.id.exo_settings)
+                        ?.visibility = android.view.View.GONE
                 }
             },
             modifier = Modifier.fillMaxSize(),
             update = { it.player = exo }
         )
+        Box(
+            Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 8.dp)
+        ) {
+            IconButton(
+                onClick = {
+                    settingsSection = "root"
+                    settingsMenu = true
+                },
+                modifier = Modifier
+                    .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+            ) {
+                Icon(Icons.Default.Settings, "Настройки плеера", tint = Color.White)
+            }
+            DropdownMenu(
+                expanded = settingsMenu,
+                onDismissRequest = { settingsMenu = false },
+                modifier = Modifier.widthIn(min = 210.dp, max = 320.dp)
+            ) {
+                if (settingsSection == "root") {
+                    DropdownMenuItem(
+                        text = { Text("Субтитры · " +
+                            if (textDisabled) "Выкл." else if (subtitles.isNotEmpty()) "Доступны" else "Не найдены") },
+                        leadingIcon = { Icon(Icons.Default.Subtitles, null) },
+                        onClick = { settingsSection = "subs" }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Качество · $qualityLabel") },
+                        leadingIcon = { Icon(Icons.Default.HighQuality, null) },
+                        onClick = { settingsSection = "quality" }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Аудио · ${audios.size} дорожек") },
+                        leadingIcon = { Icon(Icons.Default.Language, null) },
+                        onClick = { settingsSection = "audio" }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Скорость · ${speed}x") },
+                        leadingIcon = { Icon(Icons.Default.Speed, null) },
+                        onClick = { settingsSection = "speed" }
+                    )
+                } else {
+                    DropdownMenuItem(
+                        text = { Text("‹  Назад к настройкам") },
+                        onClick = { settingsSection = "root" }
+                    )
+                    HorizontalDivider()
+                    when (settingsSection) {
+                        "subs" -> {
+                            DropdownMenuItem(
+                                text = { Text("Выкл.") },
+                                trailingIcon = {
+                                    if (textDisabled) Icon(Icons.Default.Check, null)
+                                },
+                                onClick = {
+                                    touchedSubtitles = true
+                                    textDisabled = true
+                                    exo.trackSelectionParameters =
+                                        exo.trackSelectionParameters.buildUpon()
+                                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                            .build()
+                                    settingsMenu = false
+                                }
+                            )
+                            if (subtitles.isEmpty()) DropdownMenuItem(
+                                text = { Text("Субтитры не извлечены") },
+                                enabled = false, onClick = {}
+                            )
+                            subtitles.forEach { sub ->
+                                DropdownMenuItem(
+                                    text = { Text(sub.label) },
+                                    trailingIcon = {
+                                        if (!textDisabled &&
+                                            selectedSubtitle?.group == sub.group &&
+                                            selectedSubtitle.index == sub.index) {
+                                            Icon(Icons.Default.Check, null)
+                                        }
+                                    },
+                                    onClick = {
+                                        touchedSubtitles = true
+                                        textDisabled = false
+                                        subtitleLabel = sub.label
+                                        selectTrack(exo, C.TRACK_TYPE_TEXT, sub)
+                                        settingsMenu = false
+                                    }
+                                )
+                            }
+                        }
+                        "quality" -> {
+                            DropdownMenuItem(
+                                text = { Text("Авто · адаптивное") },
+                                trailingIcon = {
+                                    if (qualityLabel == "Авто") Icon(Icons.Default.Check, null)
+                                },
+                                onClick = {
+                                    exo.trackSelectionParameters =
+                                        exo.trackSelectionParameters.buildUpon()
+                                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                                            .build()
+                                    qualityLabel = "Авто"
+                                    settingsMenu = false
+                                }
+                            )
+                            videos.forEach { quality ->
+                                DropdownMenuItem(
+                                    text = { Text(quality.label) },
+                                    trailingIcon = {
+                                        if (qualityLabel == quality.label) Icon(Icons.Default.Check, null)
+                                    },
+                                    onClick = {
+                                        selectTrack(exo, C.TRACK_TYPE_VIDEO, quality)
+                                        qualityLabel = quality.label
+                                        settingsMenu = false
+                                    }
+                                )
+                            }
+                            if (videos.isEmpty()) DropdownMenuItem(
+                                text = { Text("Качество ещё не определено") },
+                                enabled = false, onClick = {}
+                            )
+                        }
+                        "audio" -> {
+                            audios.forEach { audio ->
+                                DropdownMenuItem(
+                                    text = { Text(audio.label) },
+                                    trailingIcon = {
+                                        if (audio.group.isTrackSelected(audio.index)) {
+                                            Icon(Icons.Default.Check, null)
+                                        }
+                                    },
+                                    onClick = {
+                                        selectTrack(exo, C.TRACK_TYPE_AUDIO, audio)
+                                        settingsMenu = false
+                                    }
+                                )
+                            }
+                            if (audios.isEmpty()) DropdownMenuItem(
+                                text = { Text("Аудиодорожки ещё не определены") },
+                                enabled = false, onClick = {}
+                            )
+                        }
+                        "speed" -> {
+                            listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { value ->
+                                DropdownMenuItem(
+                                    text = { Text("${value}x") },
+                                    trailingIcon = {
+                                        if (speed == value) Icon(Icons.Default.Check, null)
+                                    },
+                                    onClick = {
+                                        speed = value
+                                        exo.setPlaybackSpeed(value)
+                                        settingsMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         IconButton(
             onClick = onToggleFullscreen,
             modifier = Modifier.align(Alignment.TopEnd)
@@ -362,143 +525,6 @@ private fun EmbeddedPlayer(
                 tint = Color.White
             )
         }
-        }
-
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box {
-                OutlinedButton(
-                    onClick = { subMenu = true },
-                    contentPadding = PaddingValues(horizontal = 11.dp)
-                ) {
-                    Icon(Icons.Default.Subtitles, null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Субтитры", fontSize = 12.sp)
-                }
-                DropdownMenu(expanded = subMenu, onDismissRequest = { subMenu = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Выкл.") },
-                        trailingIcon = {
-                            if (textDisabled) Icon(Icons.Default.Check, null)
-                        },
-                        onClick = {
-                            touchedSubtitles = true
-                            textDisabled = true
-                            subtitleLabel = "Выкл."
-                            exo.trackSelectionParameters =
-                                exo.trackSelectionParameters.buildUpon()
-                                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                    .build()
-                            subMenu = false
-                        }
-                    )
-                    if (subtitles.isEmpty()) {
-                        DropdownMenuItem(
-                            text = { Text("Дорожки не найдены") },
-                            enabled = false,
-                            onClick = {}
-                        )
-                    }
-                    subtitles.forEach { sub ->
-                        DropdownMenuItem(
-                            text = { Text(sub.label) },
-                            trailingIcon = {
-                                if (!textDisabled && selectedSubtitle?.group == sub.group &&
-                                    selectedSubtitle.index == sub.index) {
-                                    Icon(Icons.Default.Check, null)
-                                }
-                            },
-                            onClick = {
-                                touchedSubtitles = true
-                                textDisabled = false
-                                subtitleLabel = sub.label
-                                selectTrack(exo, C.TRACK_TYPE_TEXT, sub)
-                                subMenu = false
-                            }
-                        )
-                    }
-                }
-            }
-
-            Box {
-                OutlinedButton(
-                    onClick = { qualityMenu = true },
-                    contentPadding = PaddingValues(horizontal = 11.dp)
-                ) {
-                    Icon(Icons.Default.HighQuality, null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Качество", fontSize = 12.sp)
-                }
-                DropdownMenu(expanded = qualityMenu, onDismissRequest = { qualityMenu = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Авто · адаптивное") },
-                        trailingIcon = {
-                            if (qualityLabel == "Авто") Icon(Icons.Default.Check, null)
-                        },
-                        onClick = {
-                            exo.trackSelectionParameters =
-                                exo.trackSelectionParameters.buildUpon()
-                                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
-                            qualityLabel = "Авто"
-                            qualityMenu = false
-                        }
-                    )
-                    if (videos.isEmpty()) {
-                        DropdownMenuItem(
-                            text = { Text("Ожидаем список качеств") },
-                            enabled = false,
-                            onClick = {}
-                        )
-                    }
-                    videos.forEach { quality ->
-                        DropdownMenuItem(
-                            text = { Text(quality.label) },
-                            trailingIcon = {
-                                if (qualityLabel == quality.label) Icon(Icons.Default.Check, null)
-                            },
-                            onClick = {
-                                selectTrack(exo, C.TRACK_TYPE_VIDEO, quality)
-                                qualityLabel = quality.label
-                                qualityMenu = false
-                            }
-                        )
-                    }
-                }
-            }
-
-            if (audios.size > 1) {
-                Box {
-                    OutlinedButton(
-                        onClick = { audioMenu = true },
-                        contentPadding = PaddingValues(horizontal = 10.dp)
-                    ) {
-                        Icon(Icons.Default.Language, null, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Аудио", fontSize = 12.sp)
-                    }
-                    DropdownMenu(expanded = audioMenu, onDismissRequest = { audioMenu = false }) {
-                        audios.forEach { audio ->
-                            DropdownMenuItem(
-                                text = { Text(audio.label) },
-                                trailingIcon = {
-                                    if (audio.group.isTrackSelected(audio.index)) {
-                                        Icon(Icons.Default.Check, null)
-                                    }
-                                },
-                                onClick = {
-                                    selectTrack(exo, C.TRACK_TYPE_AUDIO, audio)
-                                    audioLabel = audio.label
-                                    audioMenu = false
-                                }
-                            )
-                        }
-                    }
-                }
-            }
         }
 
         if (!fullscreen) {
