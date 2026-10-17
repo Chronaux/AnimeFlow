@@ -5,11 +5,11 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-val PageBg = Color(0xFF090D16)
-val SurfaceOne = Color(0xFF151C2A)
-val SurfaceTwo = Color(0xFF1D2738)
-val Accent = Color(0xFF85A6FF)
-val Muted = Color(0xFF97A5BC)
+val PageBg = Color(0xFF080C16)
+val SurfaceOne = Color(0xFF141C2B)
+val SurfaceTwo = Color(0xFF202B3E)
+val Accent = Color(0xFF9CAEFF)
+val Muted = Color(0xFF9CA9BF)
 
 private val palette = darkColorScheme(
     primary = Accent,

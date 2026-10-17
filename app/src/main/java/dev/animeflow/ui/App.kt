@@ -94,10 +94,10 @@ private fun Brand(onCheckUpdates: () -> Unit) {
         Text("Anime", fontWeight = FontWeight.Bold, fontSize = 23.sp, color = Color.White)
         Text("Flow", fontWeight = FontWeight.Bold, fontSize = 23.sp, color = Accent)
         Spacer(Modifier.weight(1f))
-        IconButton(onClick = onCheckUpdates) {
-            Icon(Icons.Default.SystemUpdate, contentDescription = "Проверить обновления", tint = Muted)
+        IconButton(onClick = onCheckUpdates,
+            modifier = Modifier.clip(RoundedCornerShape(13.dp)).background(SurfaceOne)) {
+            Icon(Icons.Default.SystemUpdate, contentDescription = "Проверить обновления", tint = Accent)
         }
-        Text("BETA 0.1.6", color = Muted, fontSize = 10.sp)
     }
 }
 
@@ -117,39 +117,53 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime
         catch (e: Exception) { anime = emptyList(); error = "Каталог недоступен: ${e.message}" }
         finally { pending = false }
     }
+    val gridAnime = if (query.isBlank()) anime.drop(1) else anime
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 26.dp)) {
         item {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 20.dp)) {
                 Brand(onCheckUpdates)
-                Spacer(Modifier.height(26.dp))
-                Text("Твоя следующая история", fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                Text("Оригинальная озвучка · English subtitles", color = Muted, fontSize = 13.sp)
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(32.dp))
+                Text("Твоя следующая история", fontSize = 29.sp,
+                    fontWeight = FontWeight.Bold, lineHeight = 34.sp)
+                Spacer(Modifier.height(7.dp))
+                Text("Выбери, что посмотреть сегодня", color = Muted, fontSize = 14.sp)
+                Spacer(Modifier.height(24.dp))
                 OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
                     leadingIcon = { Icon(Icons.Default.Search, null) }, modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Поиск аниме...") }, shape = RoundedCornerShape(18.dp))
+                    placeholder = { Text("Название аниме") }, shape = RoundedCornerShape(18.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedContainerColor = SurfaceOne,
+                        focusedContainerColor = SurfaceOne,
+                        unfocusedBorderColor = SurfaceTwo,
+                        focusedBorderColor = Accent
+                    ))
                 Spacer(Modifier.height(17.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("Тренды", "Популярное").forEach { option ->
                         FilterChip(selected = sort == option, onClick = { sort = option },
-                            label = { Text(option) })
+                            label = { Text(option) }, shape = RoundedCornerShape(12.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = SurfaceOne, labelColor = Muted,
+                                selectedContainerColor = Accent, selectedLabelColor = PageBg
+                            ))
                     }
                 }
             }
         }
-        if (pending) item { LoadingSection("Загружаем каталог AniList...") }
+        if (pending) item { LoadingSection("Загружаем аниме...") }
         error?.let { message -> item { ErrorSection(message) } }
         if (!pending && error == null && anime.isEmpty()) item { ErrorSection("Ничего не найдено") }
         if (query.isBlank() && anime.isNotEmpty()) {
             item { FeaturedAnime(anime.first(), onClick = { onOpen(anime.first()) }) }
         }
-        if (anime.isNotEmpty()) {
+        if (gridAnime.isNotEmpty()) {
             item {
-                Text(if (query.isBlank()) "Выбор сообщества" else "Результаты поиска",
-                    modifier = Modifier.padding(start = 20.dp, top = 26.dp, bottom = 16.dp),
+                Text(if (query.isNotBlank()) "Результаты поиска"
+                    else if (sort == "Тренды") "В тренде" else "Популярное",
+                    modifier = Modifier.padding(start = 20.dp, top = 28.dp, bottom = 16.dp),
                     fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             }
-            items(anime.chunked(2)) { row ->
+            items(gridAnime.chunked(2)) { row ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { item -> AnimeTile(item, Modifier.weight(1f), onClick = { onOpen(item) }) }
@@ -162,20 +176,29 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime
 
 @Composable
 private fun FeaturedAnime(anime: Anime, onClick: () -> Unit) {
-    Box(Modifier.fillMaxWidth().height(228.dp).padding(horizontal = 20.dp)
-        .clip(RoundedCornerShape(23.dp)).background(SurfaceOne).clickable(onClick = onClick)) {
-        AsyncImage(model = anime.banner.ifEmpty { anime.cover }, contentDescription = null,
+    Box(Modifier.fillMaxWidth().height(242.dp).padding(horizontal = 20.dp)
+        .clip(RoundedCornerShape(24.dp)).background(SurfaceOne).clickable(onClick = onClick)) {
+        AsyncImage(model = anime.banner.ifEmpty { anime.cover }, contentDescription = anime.title,
             contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent,
-            PageBg.copy(alpha = 0.97f)))))
-        Column(Modifier.align(Alignment.BottomStart).padding(18.dp)) {
-            Text("НА ПИКЕ ПОПУЛЯРНОСТИ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Accent)
-            Spacer(Modifier.height(6.dp))
-            Text(anime.title, fontWeight = FontWeight.Bold, fontSize = 21.sp, maxLines = 2,
-                lineHeight = 24.sp, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(6.dp))
-            Text("${anime.year ?: "—"}  ·  ${anime.rating?.let { "${it / 10f}/10" } ?: "Без оценки"}  ·  Смотреть серии",
-                fontSize = 12.sp, color = Color.White.copy(alpha = 0.86f))
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
+            Color.Black.copy(alpha = .04f), Color.Black.copy(alpha = .26f),
+            PageBg.copy(alpha = .98f)))))
+        Column(Modifier.align(Alignment.BottomStart).padding(20.dp)) {
+            Text("В ЦЕНТРЕ ВНИМАНИЯ", fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                color = Accent, letterSpacing = 1.sp)
+            Spacer(Modifier.height(8.dp))
+            Text(anime.title, fontWeight = FontWeight.Bold, fontSize = 23.sp, maxLines = 2,
+                lineHeight = 27.sp, overflow = TextOverflow.Ellipsis)
+            val facts = listOfNotNull(
+                anime.year?.toString(),
+                anime.rating?.let { "★ ${"%.1f".format(it / 10.0)}" },
+                anime.episodes?.let { "$it сер." }
+            )
+            if (facts.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(facts.joinToString("   ·   "), fontSize = 12.sp,
+                    color = Color.White.copy(alpha = .88f))
+            }
         }
     }
 }
@@ -196,7 +219,8 @@ private fun AnimeTile(anime: Anime, modifier: Modifier, onClick: () -> Unit) {
         Spacer(Modifier.height(8.dp))
         Text(anime.title, fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 2,
             minLines = 2, lineHeight = 17.sp, overflow = TextOverflow.Ellipsis)
-        Text("${anime.year ?: "—"}  ·  ${anime.episodes?.let { "$it сер." } ?: "Аниме"}",
+        val facts = listOfNotNull(anime.year?.toString(), anime.episodes?.let { "$it сер." })
+        if (facts.isNotEmpty()) Text(facts.joinToString(" · "),
             color = Muted, fontSize = 11.sp)
     }
 }
@@ -223,8 +247,10 @@ private fun FavoritesPage(modifier: Modifier, repo: AniListRepository, store: Wa
                     modifier = Modifier.size(width = 70.dp, height = 94.dp).clip(RoundedCornerShape(11.dp)),
                     contentScale = ContentScale.Crop)
                 Spacer(Modifier.width(14.dp))
-                Column { Text(item.title, fontWeight = FontWeight.Bold); Text("${item.year ?: "—"} · AniList",
-                    color = Muted, fontSize = 12.sp) }
+                Column {
+                    Text(item.title, fontWeight = FontWeight.Bold)
+                    item.year?.let { Text(it.toString(), color = Muted, fontSize = 12.sp) }
+                }
             }
             HorizontalDivider(color = SurfaceTwo)
         }
@@ -241,6 +267,12 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
     var loadingEpisodes by remember(anime.id) { mutableStateOf(false) }
     var sourceError by remember(anime.id) { mutableStateOf<String?>(null) }
     var favorite by remember(anime.id) { mutableStateOf(store.isFavorite(anime.id)) }
+    var descriptionExpanded by remember(anime.id) { mutableStateOf(false) }
+    val description = remember(anime.id) {
+        anime.synopsis.replace(
+            Regex("\\s*\\(Source:\\s*[^)]*\\)\\s*$", RegexOption.IGNORE_CASE), ""
+        ).trim()
+    }
 
     LaunchedEffect(anime.id) {
         loadingShows = true; sourceError = null
@@ -261,7 +293,8 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
                 AsyncImage(model = anime.banner.ifBlank { anime.cover }, contentDescription = null,
                     modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
-                    Color.Black.copy(alpha = .40f), PageBg.copy(alpha = .9f)))))
+                    Color.Black.copy(alpha = .25f), Color.Transparent,
+                    PageBg.copy(alpha = .98f)))))
                 IconButton(onClick = onBack, modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
                     .clip(RoundedCornerShape(100)).background(PageBg.copy(alpha = .70f))) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад")
@@ -280,26 +313,46 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
                 if (anime.romajiTitle.isNotBlank() && anime.romajiTitle != anime.title)
                     Text(anime.romajiTitle, color = Muted, fontSize = 13.sp)
                 Spacer(Modifier.height(12.dp))
-                Text("${anime.year ?: "—"}   ·   ${anime.rating?.let { "★ ${it / 10.0}" } ?: "Без оценки"}   ·   ${anime.episodes?.let { "$it сер." } ?: "TV / Movie"}",
+                val facts = listOfNotNull(
+                    anime.year?.toString(),
+                    anime.rating?.let { "★ ${"%.1f".format(it / 10.0)}" },
+                    anime.episodes?.let { "$it сер." }
+                )
+                if (facts.isNotEmpty()) Text(facts.joinToString("   ·   "),
                     color = Accent, fontSize = 13.sp)
-                Spacer(Modifier.height(12.dp))
-                if (anime.synopsis.isNotBlank()) Text(anime.synopsis, color = Color(0xFFCDD6E5),
-                    fontSize = 13.sp, lineHeight = 20.sp)
-                Spacer(Modifier.height(10.dp))
-                Text(anime.genres.take(4).joinToString("  ·  "), fontSize = 12.sp, color = Muted)
-                Spacer(Modifier.height(27.dp))
-                Text("Источник воспроизведения", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                Text("KAA · оригинальная дорожка / English subtitles", fontSize = 12.sp, color = Muted)
+                if (anime.genres.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    Text(anime.genres.take(4).joinToString("   ·   ") { localizedGenre(it) },
+                        fontSize = 12.sp, color = Muted)
+                }
+                if (description.isNotBlank()) {
+                    Spacer(Modifier.height(25.dp))
+                    Text("Описание", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(9.dp))
+                    Text(description, color = Color(0xFFCDD6E5),
+                        fontSize = 14.sp, lineHeight = 22.sp,
+                        maxLines = if (descriptionExpanded) Int.MAX_VALUE else 6,
+                        overflow = TextOverflow.Ellipsis)
+                    if (description.length > 300) {
+                        TextButton(onClick = { descriptionExpanded = !descriptionExpanded },
+                            contentPadding = PaddingValues(0.dp)) {
+                            Text(if (descriptionExpanded) "Свернуть" else "Читать полностью")
+                        }
+                    }
+                }
+                Spacer(Modifier.height(28.dp))
+                Text("Смотреть", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
             }
         }
-        if (loadingShows) item { LoadingSection("Ищем совпадения на KAA...") }
+        if (loadingShows) item { LoadingSection("Ищем доступные серии...") }
         if (!loadingShows && candidates.isEmpty()) item {
-            ErrorSection("KAA не вернул подходящих тайтлов. ${sourceError.orEmpty()}")
+            ErrorSection(sourceError ?: "Пока нет доступных серий")
         }
         if (!loadingShows && candidates.isNotEmpty()) {
             item {
-                Text("Выбери правильный тайтл на KAA (совпадение не гарантировано):",
-                    color = Muted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp), fontSize = 12.sp)
+                Text(if (candidates.size == 1) "Доступная версия" else "Выберите версию",
+                    color = Muted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    fontSize = 13.sp)
             }
             items(candidates.take(7)) { show ->
                 val chosen = selected?.slug == show.slug
@@ -309,8 +362,13 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
                     Spacer(Modifier.width(5.dp))
                     Column(Modifier.weight(1f)) {
                         Text(show.title, fontSize = 14.sp, maxLines = 2)
-                        Text("KAA · ${show.year ?: "—"} · сходство ${show.score}%",
-                            color = Muted, fontSize = 11.sp)
+                        val details = listOfNotNull(
+                            show.year?.toString(),
+                            show.originalTitle.takeIf { it.isNotBlank() && it != show.title }
+                        )
+                        if (details.isNotEmpty()) Text(details.joinToString(" · "),
+                            color = Muted, fontSize = 11.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -359,3 +417,17 @@ private fun LoadingSection(label: String) {
 private fun ErrorSection(message: String) {
     Text(message, modifier = Modifier.fillMaxWidth().padding(23.dp), color = Muted, fontSize = 13.sp)
 }
+
+private val genreTranslations = mapOf(
+    "Action" to "Экшен", "Adventure" to "Приключения",
+    "Comedy" to "Комедия", "Drama" to "Драма",
+    "Fantasy" to "Фэнтези", "Sci-Fi" to "Научная фантастика",
+    "Romance" to "Романтика", "Slice of Life" to "Повседневность",
+    "Mystery" to "Детектив", "Supernatural" to "Сверхъестественное",
+    "Psychological" to "Психология", "Horror" to "Ужасы",
+    "Sports" to "Спорт", "Music" to "Музыка", "Thriller" to "Триллер",
+    "Mecha" to "Меха", "Mahou Shoujo" to "Девочки-волшебницы",
+    "Ecchi" to "Этти"
+)
+
+private fun localizedGenre(genre: String): String = genreTranslations[genre] ?: genre

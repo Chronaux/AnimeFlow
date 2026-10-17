@@ -37,7 +37,6 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import dev.animeflow.data.*
-import dev.animeflow.ui.Accent
 import dev.animeflow.ui.Muted
 import dev.animeflow.ui.PageBg
 import dev.animeflow.ui.SurfaceOne
@@ -95,10 +94,9 @@ fun PlayerPage(
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад")
             }
             Column(Modifier.weight(1f)) {
-                Text("Серия ${episode.number}", fontWeight = FontWeight.Bold)
+                Text("Серия ${episode.number}", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
                 Text(anime.title, color = Muted, fontSize = 12.sp, maxLines = 1)
             }
-            Text("JP · EN SUB", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
 
         when {
@@ -125,22 +123,12 @@ fun PlayerPage(
             )
         }
 
-        if (!fullscreen) Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
-            Text(anime.title, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-            Spacer(Modifier.height(5.dp))
-            Text(
-                "Серия ${episode.number}${episode.title.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""}",
-                color = Muted, fontSize = 13.sp
-            )
-            Spacer(Modifier.height(16.dp))
-            HorizontalDivider(color = SurfaceOne)
-            Spacer(Modifier.height(12.dp))
-            Text("Источник: ${stream?.server ?: "KAA"}", color = Muted, fontSize = 12.sp)
-            Text(
-                "Японская дорожка и английские субтитры выбираются при наличии. " +
-                    "Качество и дорожки меняются под видео, без перезапуска серии.",
-                color = Muted, fontSize = 12.sp
-            )
+        if (!fullscreen) Column(Modifier.padding(horizontal = 20.dp, vertical = 23.dp)) {
+            Text(anime.title, fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 27.sp)
+            if (episode.title.isNotBlank() && episode.title != anime.title) {
+                Spacer(Modifier.height(8.dp))
+                Text(episode.title, color = Muted, fontSize = 14.sp, lineHeight = 20.sp)
+            }
         }
     }
 }
@@ -297,8 +285,6 @@ private fun EmbeddedPlayer(
     var touchedSubtitles by remember(exo) { mutableStateOf(false) }
     var textDisabled by remember(exo) { mutableStateOf(false) }
     var qualityLabel by remember(exo) { mutableStateOf("Авто") }
-    var decodedHeight by remember(exo) { mutableIntStateOf(0) }
-    var subtitleLabel by remember(exo) { mutableStateOf("English · авто") }
     var settingsMenu by remember(exo) { mutableStateOf(false) }
     var settingsSection by remember(exo) { mutableStateOf("root") }
     var speed by remember(exo) { mutableFloatStateOf(1f) }
@@ -307,10 +293,6 @@ private fun EmbeddedPlayer(
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 playbackError = "Ошибка воспроизведения: ${error.errorCodeName}"
-            }
-
-            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                decodedHeight = videoSize.height
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -380,9 +362,12 @@ private fun EmbeddedPlayer(
             modifier = Modifier.fillMaxSize(),
             update = { it.player = exo }
         )
-        Box(
-            Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 8.dp)
+        Row(
+            Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            Box {
             IconButton(
                 onClick = {
                     settingsSection = "root"
@@ -461,7 +446,6 @@ private fun EmbeddedPlayer(
                                     onClick = {
                                         touchedSubtitles = true
                                         textDisabled = false
-                                        subtitleLabel = sub.label
                                         selectTrack(exo, C.TRACK_TYPE_TEXT, sub)
                                         settingsMenu = false
                                     }
@@ -539,9 +523,9 @@ private fun EmbeddedPlayer(
         }
         IconButton(
             onClick = onToggleFullscreen,
-            modifier = Modifier.align(Alignment.TopEnd)
-                .padding(9.dp)
-                .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(11.dp))
+            modifier = Modifier.background(
+                Color.Black.copy(alpha = 0.7f), RoundedCornerShape(12.dp)
+            )
         ) {
             Icon(
                 if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
@@ -549,37 +533,10 @@ private fun EmbeddedPlayer(
                 tint = Color.White
             )
         }
+        } // Player controls: settings, then fullscreen
         }
 
-        if (!fullscreen) {
-        val hasEnglish = subtitles.any(::isEnglish)
-        val trackMessage = when {
-            subtitles.isEmpty() && stream.subtitles.isEmpty() ->
-                "Дорожки не извлечены. ${stream.extractionNote.ifBlank {
-                    "KAA мог предоставить субтитры отдельно от HLS."
-                }}"
-            subtitles.isEmpty() ->
-                "KAA предоставил ${stream.subtitles.size} дорожек WebVTT, но плеер их не загрузил. " +
-                    "Возможно, CDN отказал в доступе к файлам субтитров."
-            textDisabled -> "Субтитры выключены"
-            hasEnglish -> "English subtitles · ${if (selectedSubtitle != null) selectedSubtitle.label else subtitleLabel}"
-            else -> "Доступны субтитры, но английской дорожки среди них нет."
-        }
-        Text(
-            trackMessage,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            color = Muted, fontSize = 12.sp
-        )
-        if (videos.isNotEmpty()) {
-            Text(
-                "Выбрано: ${if (qualityLabel == "Авто") "Авто" else qualityLabel}" +
-                    " · фактически: ${if (decodedHeight > 0) "${decodedHeight}p" else "определяется"}" +
-                    " · вариантов: ${videos.size}",
-                color = Muted, fontSize = 11.sp,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp)
-            )
-        }
-        if (playbackError != null) {
+        if (!fullscreen && playbackError != null) {
             Text(
                 playbackError.orEmpty(),
                 color = MaterialTheme.colorScheme.error,
@@ -587,6 +544,5 @@ private fun EmbeddedPlayer(
                 fontSize = 12.sp
             )
         }
-        } // Only display the diagnostics below video in portrait mode.
     }
 }
