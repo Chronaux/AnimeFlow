@@ -21,4 +21,5 @@ data class Episode(val number: Int, val slug: String, val title: String, val dur
 data class SubtitleTrack(val language: String, val label: String, val url: String)
 
 data class StreamInfo(val url: String, val referer: String, val origin: String,
-    val server: String, val subtitles: List<SubtitleTrack> = emptyList())
+    val server: String, val subtitles: List<SubtitleTrack> = emptyList(),
+    val extractionNote: String = "")
