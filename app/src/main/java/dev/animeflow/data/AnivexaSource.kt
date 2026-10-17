@@ -105,7 +105,8 @@ internal class AnivexaSource {
         val playable = (0 until streams.length()).mapNotNull { i ->
             val item = streams.optJSONObject(i) ?: return@mapNotNull null
             val url = item.optString("url")
-            if (item.optString("type").lowercase() != "hls" || !safeHttps(url)) {
+            val format = item.optString("type").lowercase()
+            if (format !in setOf("hls", "dash") || !safeHttps(url)) {
                 return@mapNotNull null
             }
             val referer = item.optString("referer").takeIf(::safeHttps)
@@ -123,7 +124,8 @@ internal class AnivexaSource {
                 referer = referer,
                 origin = origin,
                 server = "${name(provider)} · ${item.optString("server").ifBlank { "HLS" }}",
-                subtitles = (inner + rootSubtitles).distinctBy { it.url }
+                subtitles = (inner + rootSubtitles).distinctBy { it.url },
+                format = format
             )
         }.distinctBy { it.url }
         if (playable.isEmpty()) {
@@ -132,7 +134,7 @@ internal class AnivexaSource {
             }
             throw IllegalStateException(
                 if (embedOnly) "${name(provider)} предлагает только веб-плееры, без прямого HLS."
-                else "${name(provider)} не предоставил совместимый HLS-поток."
+                else "${name(provider)} не предоставил совместимый видеопоток."
             )
         }
         return playable

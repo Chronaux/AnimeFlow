@@ -87,7 +87,14 @@ class KaaSource {
         }
         // Fetch the first page, not all 25 pages, while checking availability.
         val result = ArrayList<Episode>()
-        readEpisodes(episodePage(safeSegment(show.slug), 1), result)
+        try {
+            readEpisodes(episodePage(safeSegment(show.slug), 1), result)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            // Movies may have no paginated episode endpoint.
+            return episodes(show).firstOrNull()
+        }
         return result.firstOrNull { it.number == 1 } ?: result.minByOrNull { it.number }
             ?: episodes(show).firstOrNull()
     }
@@ -137,8 +144,7 @@ class KaaSource {
 
     suspend fun search(anime: Anime): List<KaaShow> = supervisorScope {
         cached(searchCache[anime.id])?.let { return@supervisorScope it }
-        val terms = listOf(anime.englishTitle, anime.romajiTitle, anime.title)
-            .map { it.trim().take(70) }.filter { it.isNotBlank() }.distinct().take(3)
+        val terms = searchTerms(anime)
         val replies = terms.map { term ->
             async {
                 try { Http.jsonPost("$base/api/fsearch",
@@ -188,7 +194,7 @@ class KaaSource {
         val pages = first.optJSONArray("pages") ?: JSONArray()
         // Parallel page requests with bounded concurrency and graceful partial failures.
         val pageNumbers = (1 until minOf(pages.length(), 25)).mapNotNull { i ->
-            pages.optJSONObject(i)?.optInt("number")?.takeIf { it > 1 }
+            pages.optJSONObject(i)?.let(::pageStart)?.takeIf { it > 1 }
         }.distinct()
         val more = supervisorScope {
             val permits = Semaphore(4)
@@ -206,6 +212,12 @@ class KaaSource {
         return collected.distinctBy { it.number }.sortedBy { it.number }.also {
             episodesCache[slug] = CacheEntry(System.currentTimeMillis() + 4 * 60_000, it)
         }
+    }
+
+    /** KAA uses pages[i].eps[0] as the first episode of the page. */
+    internal fun pageStart(page: JSONObject): Int? {
+        val fromEps = page.optJSONArray("eps")?.optInt(0)?.takeIf { it > 0 }
+        return fromEps ?: page.optInt("number").takeIf { it > 0 }
     }
 
     private suspend fun episodePage(slug: String, ep: Int): JSONObject =
@@ -229,14 +241,20 @@ class KaaSource {
         if (show.provider != "kaa") return alternate.streams(show, episode)
         val data = Http.jsonGet("$base/api/show/${safeSegment(show.slug)}/episode/${safeSegment(episode.slug)}")
         val servers = data.optJSONArray("servers") ?: JSONArray()
-        val inputs = (0 until minOf(servers.length(), 10)).mapNotNull { i ->
+        val inputs = (0 until minOf(servers.length(), 12)).mapNotNull { i ->
             val item = servers.optJSONObject(i) ?: return@mapNotNull null
             val src = item.optString("src")
             val uri = runCatching { Uri.parse(src) }.getOrNull() ?: return@mapNotNull null
             if (uri.scheme != "https") return@mapNotNull null
             val host = uri.host.orEmpty().lowercase()
-            if (host != "krussdomi.com" && !host.endsWith(".krussdomi.com")) return@mapNotNull null
-            if (uri.path?.contains("cat-player") != true) return@mapNotNull null
+            if (host.isBlank()) return@mapNotNull null
+            val knownPlayer = host == "krussdomi.com" || host.endsWith(".krussdomi.com")
+            val videoId = uri.getQueryParameter("id")?.takeIf {
+                it.matches(Regex("[a-zA-Z0-9_-]{6,160}"))
+            }
+            // Do not read arbitrary embed pages. For hosts other than the
+            // known KAA player only use an ID to form a fixed, known CDN URL.
+            if (!knownPlayer && videoId == null) return@mapNotNull null
             item
         }
         val results = supervisorScope {
@@ -251,12 +269,17 @@ class KaaSource {
                             it.matches(Regex("[a-zA-Z0-9_-]{6,160}"))
                         }?.let { "https://hls.krussdomi.com/manifest/$it/master.m3u8" }
                         try {
-                            val inspection = KaaPlayerParser.inspect(Http.textGet(src))
-                            val parsed = inspection.parsed
+                            val trustedHost = uri.host.orEmpty().lowercase()
+                            val inspect = trustedHost == "krussdomi.com" ||
+                                trustedHost.endsWith(".krussdomi.com")
+                            val inspection = if (inspect) KaaPlayerParser.inspect(Http.textGet(src))
+                                else null
+                            val parsed = inspection?.parsed
                             val playback = parsed?.url ?: fallback
                             if (playback == null) null else StreamInfo(
                                 playback, "https://krussdomi.com/", "https://krussdomi.com",
-                                serverName, parsed?.subtitles ?: emptyList(), inspection.reason
+                                serverName, parsed?.subtitles ?: emptyList(),
+                                inspection?.reason ?: "KAA CDN", format = parsed?.format ?: "hls"
                             )
                         } catch (cancel: CancellationException) {
                             throw cancel
@@ -276,6 +299,27 @@ class KaaSource {
 
     suspend fun stream(show: KaaShow, episode: Episode): StreamInfo =
         streams(show, episode).first()
+
+    /** Extra short queries cover different season naming conventions on KAA. */
+    internal fun searchTerms(anime: Anime): List<String> {
+        val titles = listOf(anime.englishTitle, anime.romajiTitle, anime.title)
+            .filter { it.isNotBlank() }.distinct()
+        val queries = LinkedHashSet<String>()
+        for (raw in titles) {
+            val clean = raw.replace(Regex("[^A-Za-z0-9 ]"), " ")
+                .replace(Regex("\\s+"), " ").trim()
+            if (clean.length < 3) continue
+            val words = clean.split(" ")
+            queries.add(clean.take(70))
+            if (words.size >= 3) {
+                queries.add(words.take(3).joinToString(" "))
+                queries.add(words.take(2).joinToString(" "))
+            }
+            if (clean.contains("Steel Ball Run", ignoreCase = true))
+                queries.add("Steel Ball Run")
+        }
+        return queries.filter { it.length >= 3 }.take(8)
+    }
 
     private fun safeSegment(value: String): String = value.takeIf { it.matches(Regex("[a-zA-Z0-9_-]+")) }
         ?: throw IllegalArgumentException("Недопустимый идентификатор источника")

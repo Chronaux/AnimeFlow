@@ -29,11 +29,20 @@ class AnivexaSourceTest {
         assertEquals("AniBD · CDN", streams.single().server)
     }
 
+    @Test fun dashStreamsAreAcceptedAsPlayable() {
+        val response = JSONObject("""{"streams":[
+            {"url":"https://cdn.example.com/manifest.mpd",
+             "type":"dash","server":"BirdStream"}
+        ]}""")
+        val stream = source.parseStreamResponse("kaa", response).single()
+        assertEquals("dash", stream.format)
+    }
+
     @Test fun emptyListHasUsefulErrorAndAniDbAppIsRecognized() {
         val failure = assertThrows(IllegalStateException::class.java) {
             source.parseStreamResponse("anidbapp", JSONObject("""{"streams":[]}"""))
         }
-        assertTrue(failure.message.orEmpty().contains("HLS"))
+        assertTrue(failure.message.orEmpty().contains("видеопоток"))
         assertTrue(AnivexaSource.validWatchPath(
             "watch/anidbapp/16498/sub/anidbapp-1", "anidbapp", 16498))
         assertTrue(AnivexaSource.validWatchPath(

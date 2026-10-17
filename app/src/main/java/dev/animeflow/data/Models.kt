@@ -22,4 +22,5 @@ data class SubtitleTrack(val language: String, val label: String, val url: Strin
 
 data class StreamInfo(val url: String, val referer: String, val origin: String,
     val server: String, val subtitles: List<SubtitleTrack> = emptyList(),
-    val extractionNote: String = "", val latencyMs: Long? = null)
+    val extractionNote: String = "", val latencyMs: Long? = null,
+    val format: String = "hls")

@@ -46,7 +46,10 @@ internal object Http {
             val header = source.buffer.clone().readUtf8(
                 minOf(source.buffer.size, 16L)
             ).trimStart('\uFEFF')
-            if (!header.startsWith("#EXTM3U")) return@withContext null
+            val compatible = if (stream.format == "dash")
+                header.startsWith("<?xml") || header.startsWith("<MPD")
+            else header.startsWith("#EXTM3U")
+            if (!compatible) return@withContext null
             (System.nanoTime() - started) / 1_000_000
         }
     }

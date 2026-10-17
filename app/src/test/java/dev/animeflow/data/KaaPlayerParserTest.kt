@@ -66,9 +66,10 @@ class KaaPlayerParserTest {
         val html = page("https://bl.krussdomi.com/manifest/x/manifest.mpd")
         val inspection = KaaPlayerParser.inspect(html)
         assertNotNull(inspection.parsed)
-        assertNull(inspection.parsed?.url)
+        assertEquals("https://bl.krussdomi.com/manifest/x/manifest.mpd",
+            inspection.parsed?.url)
+        assertEquals("dash", inspection.parsed?.format)
         assertEquals("en", inspection.parsed?.subtitles?.single()?.language)
-        assertTrue(inspection.reason.contains("резервный HLS"))
     }
 
     @Test fun keepsSubtitleIfManifestPointsToUnrecognizedVideoHost() {

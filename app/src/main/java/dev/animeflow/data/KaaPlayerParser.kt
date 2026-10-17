@@ -12,7 +12,9 @@ import java.net.URI
  * Whitespace, attribute order and quoting must not matter.
  */
 object KaaPlayerParser {
-    data class Parsed(val url: String?, val subtitles: List<SubtitleTrack>)
+    data class Parsed(
+        val url: String?, val subtitles: List<SubtitleTrack>, val format: String = "hls"
+    )
     data class Inspection(val parsed: Parsed?, val reason: String)
 
     fun parse(html: String): Parsed? = inspect(html).parsed
@@ -58,11 +60,14 @@ object KaaPlayerParser {
 
             if (url != null || subtitles.isNotEmpty()) {
                 val reason = if (url == null) {
-                    "Astro: получено субтитров ${subtitles.size}; для видео используется резервный HLS"
+                    "Astro: получено субтитров ${subtitles.size}; видеоманифест не поддерживается"
                 } else {
-                    "Astro: получено субтитров ${subtitles.size}; исходный HLS поддерживается"
+                    "Astro: получено субтитров ${subtitles.size}; видеоманифест найден"
                 }
-                return Inspection(Parsed(url, subtitles), reason)
+                return Inspection(
+                    Parsed(url, subtitles, if (url?.substringBefore("?")?.endsWith(".mpd") == true)
+                        "dash" else "hls"), reason
+                )
             }
         }
         val reason = when {
@@ -139,7 +144,8 @@ object KaaPlayerParser {
         if (uri.scheme != "https" || uri.userInfo != null || uri.host.isNullOrBlank()) return null
         val host = uri.host.lowercase()
         if (host != "krussdomi.com" && !host.endsWith(".krussdomi.com")) return null
-        if (video && !uri.path.orEmpty().endsWith(".m3u8")) return null
+        if (video && !uri.path.orEmpty().endsWith(".m3u8") &&
+            !uri.path.orEmpty().endsWith(".mpd")) return null
         return normalized
     }
 }

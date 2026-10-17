@@ -343,7 +343,8 @@ private fun EmbeddedPlayer(
                 setMediaItem(
                     MediaItem.Builder()
                         .setUri(stream.url)
-                        .setMimeType(MimeTypes.APPLICATION_M3U8)
+                        .setMimeType(if (stream.format == "dash")
+                            MimeTypes.APPLICATION_MPD else MimeTypes.APPLICATION_M3U8)
                         .setSubtitleConfigurations(subs)
                         .build()
                 )
