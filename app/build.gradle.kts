@@ -1,12 +1,12 @@
-// Release signing is only configured when the secret keystore is provided by CI.
-// No signing key or passwords are checked into either repository.
-val releaseKeystorePath = System.getenv("ANIMEFLOW_KEYSTORE_PATH")
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+
+// Release signing is only configured when provided by CI secrets.
+val releaseKeystorePath = System.getenv("ANIMEFLOW_KEYSTORE_PATH")
 
 android {
     namespace = "dev.animeflow"
