@@ -43,8 +43,19 @@ internal object Http {
             .header("Accept", "application/json").header("User-Agent", "Mozilla/5.0 (Android; AnimeFlow/0.1)")
             .build()
         client.newCall(req).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}: $url")
-            JSONObject(response.body?.string() ?: "{}")
+            val responseText = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                // AniList returns useful GraphQL validation errors in the HTTP 400 JSON body.
+                val detail = runCatching {
+                    val errors = JSONObject(responseText).optJSONArray("errors")
+                    if (errors != null && errors.length() > 0) {
+                        errors.optJSONObject(0)?.optString("message").orEmpty().take(240)
+                    } else ""
+                }.getOrDefault("")
+                throw IOException("HTTP ${response.code}: $url" +
+                    if (detail.isBlank()) "" else " — $detail")
+            }
+            JSONObject(responseText.ifBlank { "{}" })
         }
     }
 }
