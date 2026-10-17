@@ -97,7 +97,7 @@ private fun Brand(onCheckUpdates: () -> Unit) {
         IconButton(onClick = onCheckUpdates) {
             Icon(Icons.Default.SystemUpdate, contentDescription = "Проверить обновления", tint = Muted)
         }
-        Text("BETA 0.1.3", color = Muted, fontSize = 10.sp)
+        Text("BETA 0.1.4", color = Muted, fontSize = 10.sp)
     }
 }
 
