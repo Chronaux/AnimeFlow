@@ -12,7 +12,7 @@ import java.net.URI
  * Whitespace, attribute order and quoting must not matter.
  */
 object KaaPlayerParser {
-    data class Parsed(val url: String, val subtitles: List<SubtitleTrack>)
+    data class Parsed(val url: String?, val subtitles: List<SubtitleTrack>)
     data class Inspection(val parsed: Parsed?, val reason: String)
 
     fun parse(html: String): Parsed? = inspect(html).parsed
@@ -36,11 +36,12 @@ object KaaPlayerParser {
             val json = unescapeHtml(encoded)
             val root = runCatching { JSONObject(json) }.getOrNull() ?: continue
             val decoded = root.keys().asSequence().associateWith { decode(root.opt(it)) }
+            // Important: KAA often includes perfectly valid WebVTT tracks
+            // alongside a DASH or otherwise unusable manifest. The previous
+            // parser threw away ALL subtitles when it rejected the video URL.
             val url = https(decoded["manifest"] as? String, video = true)
-            if (url == null) {
-                invalidManifest++
-                continue
-            }
+            if (url == null) invalidManifest++
+
             val tracks = decoded["subtitles"] as? List<*> ?: emptyList<Any>()
             val subtitles = tracks.mapNotNull { raw ->
                 val item = raw as? Map<*, *> ?: return@mapNotNull null
@@ -49,11 +50,20 @@ object KaaPlayerParser {
                 val subtitleUrl = https(item["src"] as? String, video = false)
                     ?: return@mapNotNull null
                 SubtitleTrack(
-                    language, (item["name"] as? String)?.takeIf { it.isNotBlank() } ?: language,
+                    language,
+                    (item["name"] as? String)?.takeIf { it.isNotBlank() } ?: language,
                     subtitleUrl
                 )
             }.distinctBy { it.language.lowercase() + "|" + it.url }
-            return Inspection(Parsed(url, subtitles), "Astro: найдено дорожек ${subtitles.size}")
+
+            if (url != null || subtitles.isNotEmpty()) {
+                val reason = if (url == null) {
+                    "Astro: получено субтитров ${subtitles.size}; для видео используется резервный HLS"
+                } else {
+                    "Astro: получено субтитров ${subtitles.size}; исходный HLS поддерживается"
+                }
+                return Inspection(Parsed(url, subtitles), reason)
+            }
         }
         val reason = when {
             islands == 0 -> "Astro-компоненты отсутствуют (возможно, другая HTML-страница)"
