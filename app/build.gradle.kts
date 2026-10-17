@@ -24,6 +24,7 @@ android {
         if (!releaseKeystorePath.isNullOrBlank()) {
             create("updates") {
                 storeFile = file(releaseKeystorePath)
+                storeType = "PKCS12"
                 storePassword = System.getenv("ANIMEFLOW_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("ANIMEFLOW_KEY_ALIAS")
                 keyPassword = System.getenv("ANIMEFLOW_KEY_PASSWORD")
