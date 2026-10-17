@@ -22,8 +22,42 @@ class KaaSource {
     suspend fun searchAlternatives(anime: Anime): List<KaaShow> =
         alternate.discover(anime)
 
-    suspend fun alternatives(animeId: Int, episodeNumber: Int, exclude: String?): List<StreamInfo> =
-        alternate.availableStreams(animeId, episodeNumber, exclude)
+    /**
+     * Return to independent KAA when a selected provider only offers embeds.
+     * Avoid wrong-season playback: require a good title/year match and episode.
+     */
+    suspend fun alternatives(
+        anime: Anime, episodeNumber: Int, exclude: String?
+    ): List<StreamInfo> = supervisorScope {
+        val other = async {
+            try { alternate.availableStreams(anime.id, episodeNumber, exclude) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { emptyList() }
+        }
+        val backup = async {
+            if (exclude == "kaa") emptyList()
+            else try { fallbackFromKaa(anime, episodeNumber) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { emptyList() }
+        }
+        (backup.await() + other.await()).distinctBy { it.url }
+    }
+
+    private suspend fun fallbackFromKaa(anime: Anime, episodeNumber: Int): List<StreamInfo> {
+        val plausible = search(anime)
+            .filter { it.score >= 75 && (anime.year == null ||
+                it.year == null || it.year == anime.year) }.take(2)
+        for (show in plausible) {
+            val ep = try { episodes(show).firstOrNull { it.number == episodeNumber } }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { null }
+            if (ep == null) continue
+            try { return streams(show, ep) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { continue }
+        }
+        return emptyList()
+    }
 
     private fun <T> cached(entry: CacheEntry<T>?): T? =
         entry?.takeIf { it.until > System.currentTimeMillis() }?.data

@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 internal class AnivexaSource {
     private val base = "https://lvrcdn2.rewcrew.lv"
-    private val providers = listOf("anineko", "anizone", "reanime", "anibd", "mkissa")
+    private val providers = listOf("anineko", "anizone", "reanime", "anibd", "anidbapp", "mkissa")
     private data class CacheEntry(val expiresAt: Long, val value: JSONObject)
     private val episodesCache = ConcurrentHashMap<Int, CacheEntry>()
 
@@ -88,10 +88,14 @@ internal class AnivexaSource {
         val id = show.slug.toIntOrNull()?.takeIf { it > 0 } ?: return emptyList()
         val provider = show.provider.removePrefix("anivexa:")
         if (provider !in providers || !validWatchPath(episode.slug, provider, id)) return emptyList()
-        val response = Http.jsonGet("$base/${episode.slug}")
+        return parseStreamResponse(provider, Http.jsonGet("$base/${episode.slug}"))
+    }
+
+    /** A provider may list episodes but expose only embed URLs, not usable HLS. */
+    internal fun parseStreamResponse(provider: String, response: JSONObject): List<StreamInfo> {
         val streams = response.optJSONArray("streams") ?: JSONArray()
         val rootSubtitles = parseSubtitles(response.optJSONArray("subtitles"))
-        return (0 until streams.length()).mapNotNull { i ->
+        val playable = (0 until streams.length()).mapNotNull { i ->
             val item = streams.optJSONObject(i) ?: return@mapNotNull null
             val url = item.optString("url")
             if (item.optString("type").lowercase() != "hls" || !safeHttps(url)) {
@@ -115,6 +119,16 @@ internal class AnivexaSource {
                 subtitles = (inner + rootSubtitles).distinctBy { it.url }
             )
         }.distinctBy { it.url }
+        if (playable.isEmpty()) {
+            val embedOnly = (0 until streams.length()).any {
+                streams.optJSONObject(it)?.optString("type")?.equals("embed", true) == true
+            }
+            throw IllegalStateException(
+                if (embedOnly) "${name(provider)} предлагает только веб-плееры, без прямого HLS."
+                else "${name(provider)} не предоставил совместимый HLS-поток."
+            )
+        }
+        return playable
     }
 
     private fun parseSubtitles(rows: JSONArray?): List<SubtitleTrack> {
@@ -150,7 +164,8 @@ internal class AnivexaSource {
 
         fun name(provider: String): String = mapOf(
             "anineko" to "AniNeko", "anizone" to "AniZone",
-            "reanime" to "Reanime", "anibd" to "AniBD", "mkissa" to "MKissa"
+            "reanime" to "Reanime", "anibd" to "AniBD",
+            "anidbapp" to "AniDBApp", "mkissa" to "MKissa"
         )[provider] ?: provider
     }
 }

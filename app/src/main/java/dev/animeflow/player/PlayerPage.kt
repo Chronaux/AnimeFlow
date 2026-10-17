@@ -62,6 +62,10 @@ fun PlayerPage(
     var error by remember(show.provider, show.slug, episode.slug) { mutableStateOf<String?>(null) }
     var pending by remember(show.provider, show.slug, episode.slug) { mutableStateOf(true) }
     var fullscreen by remember(show.provider, show.slug, episode.slug) { mutableStateOf(false) }
+    var retryAttempt by remember(show.provider, show.slug, episode.slug) { mutableIntStateOf(0) }
+    var failedUrls by remember(show.provider, show.slug, episode.slug) {
+        mutableStateOf<Set<String>>(emptySet())
+    }
     val activity = LocalContext.current.findActivity()
     BackHandler(enabled = fullscreen) { fullscreen = false }
 
@@ -78,41 +82,64 @@ fun PlayerPage(
         }
     }
 
-    LaunchedEffect(show.provider, show.slug, episode.slug) {
+    LaunchedEffect(show.provider, show.slug, episode.slug, retryAttempt) {
         pending = true
         stream = null
         servers = emptyList()
+        failedUrls = emptySet()
         error = null
-        var lastError: String? = null
+        var sourceError: String? = null
 
-        suspend fun accept(newServers: List<StreamInfo>) {
-            if (newServers.isEmpty()) return
-            val ranked = StreamRanking.probeAndRank(newServers)
-            servers = StreamRanking.rank(servers + ranked)
+        suspend fun accept(candidates: List<StreamInfo>) {
+            if (candidates.isEmpty()) return
+            servers = StreamRanking.rank(servers + StreamRanking.probeAndRank(candidates))
             if (stream == null) {
-                stream = servers.firstOrNull()
-                pending = false
+                stream = servers.firstOrNull { it.url !in failedUrls }
+                if (stream != null) {
+                    error = null
+                    pending = false
+                }
             }
         }
 
         supervisorScope {
             launch {
-                try { accept(source.streams(show, episode)) }
-                catch (cancel: CancellationException) { throw cancel }
-                catch (e: Exception) { lastError = e.message }
+                try {
+                    val direct = source.streams(show, episode)
+                    if (direct.isEmpty()) sourceError = "Источник не предоставил HLS-поток."
+                    else accept(direct)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (e: Exception) {
+                    sourceError = if (e is IllegalStateException) e.message
+                        else "Не удалось получить поток от выбранного источника."
+                }
             }
             launch {
-                try {
-                    accept(source.alternatives(
-                        anime.id, episode.number,
-                        show.provider.takeIf { it != "kaa" }
-                    ))
-                } catch (cancel: CancellationException) { throw cancel }
-                catch (e: Exception) { lastError = e.message }
+                try { accept(source.alternatives(anime, episode.number, show.provider)) }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { /* Retain the primary-source error. */ }
             }
         }
-        if (stream == null) error = lastError ?: "Не удалось получить видео"
+        if (stream == null) {
+            error = sourceError ?: "Нет доступных HLS-потоков для этой серии."
+        }
         pending = false
+    }
+
+    val handlePlaybackFailure: (StreamInfo, String) -> Unit = { failed, reason ->
+        failedUrls = failedUrls + failed.url
+        if (stream?.url == failed.url) {
+            val next = servers.firstOrNull { it.url !in failedUrls }
+            if (next != null) {
+                stream = next
+                error = null
+            } else {
+                stream = null
+                error = "Видеосервер не запустил воспроизведение ($reason). " +
+                    "Других доступных потоков нет."
+            }
+        }
     }
 
     Column(modifier.fillMaxSize().background(PageBg)) {
@@ -142,15 +169,26 @@ fun PlayerPage(
                 ) {
                     Text("Не удалось получить видео", color = Color.White)
                 }
-                Text(
-                    error.orEmpty(), color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(18.dp)
-                )
+                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
+                    Text(error.orEmpty(), color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(onClick = { retryAttempt++ }) {
+                        Icon(Icons.Default.Refresh, null)
+                        Spacer(Modifier.width(7.dp))
+                        Text("Повторить попытку")
+                    }
+                }
             }
             stream != null -> EmbeddedPlayer(
                 stream!!, anime.id, episode.number, store,
                 availableServers = servers,
-                onSelectServer = { chosen -> stream = chosen },
+                onSelectServer = { chosen ->
+                    failedUrls = failedUrls - chosen.url
+                    stream = chosen
+                },
+                onStreamFailed = { reason ->
+                    stream?.let { handlePlaybackFailure(it, reason) }
+                },
                 fullscreen = fullscreen, onToggleFullscreen = { fullscreen = !fullscreen }
             )
         }
@@ -262,6 +300,7 @@ private fun EmbeddedPlayer(
     store: WatchStore,
     availableServers: List<StreamInfo>,
     onSelectServer: (StreamInfo) -> Unit,
+    onStreamFailed: (String) -> Unit,
     fullscreen: Boolean,
     onToggleFullscreen: () -> Unit
 ) {
@@ -327,6 +366,7 @@ private fun EmbeddedPlayer(
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 playbackError = "Ошибка воспроизведения: ${error.errorCodeName}"
+                onStreamFailed(error.errorCodeName)
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -352,7 +392,7 @@ private fun EmbeddedPlayer(
         exo.addListener(listener)
         listener.onTracksChanged(exo.currentTracks)
         onDispose {
-            if (exo.playbackState != Player.STATE_ENDED) {
+            if (exo.playbackState != Player.STATE_ENDED && exo.currentPosition > 0L) {
                 store.save(animeId, episodeNumber, exo.currentPosition)
             }
             exo.removeListener(listener)
