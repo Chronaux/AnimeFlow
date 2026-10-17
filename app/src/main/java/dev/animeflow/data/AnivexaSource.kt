@@ -3,6 +3,7 @@ package dev.animeflow.data
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -15,7 +16,11 @@ import java.util.concurrent.ConcurrentHashMap
  */
 internal class AnivexaSource {
     private val base = "https://lvrcdn2.rewcrew.lv"
-    private val providers = listOf("anineko", "anizone", "reanime", "anibd", "anidbapp", "mkissa")
+    private val providers = listOf(
+        "anineko", "anizone", "animedunya", "senshi", "2dhive",
+        "animenosub", "reanime", "anikoto", "animegg",
+        "anidbapp", "anibd", "mkissa", "kaa"
+    )
     private data class CacheEntry(val expiresAt: Long, val value: JSONObject)
     private val episodesCache = ConcurrentHashMap<Int, CacheEntry>()
 
@@ -59,19 +64,21 @@ internal class AnivexaSource {
     suspend fun availableStreams(anilistId: Int, episodeNumber: Int, exclude: String? = null): List<StreamInfo> =
         supervisorScope {
             val options = discoverById(anilistId).filter { it.provider != exclude }
-            // Do not hammer the aggregation API; only check a few independent providers.
-            options.take(4).map { show ->
+            val permits = kotlinx.coroutines.sync.Semaphore(5)
+            options.map { show ->
                 async {
-                    try {
-                        val episode = episodes(show).firstOrNull { it.number == episodeNumber }
-                        if (episode == null) emptyList() else streams(show, episode)
-                    } catch (cancel: kotlinx.coroutines.CancellationException) {
-                        throw cancel
-                    } catch (_: Exception) {
-                        emptyList()
+                    permits.withPermit {
+                        try {
+                            val episode = episodes(show).firstOrNull { it.number == episodeNumber }
+                            if (episode == null) emptyList() else streams(show, episode)
+                        } catch (cancel: kotlinx.coroutines.CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
                     }
                 }
-            }.awaitAll().flatten()
+            }.awaitAll().flatten().distinctBy { it.url }
         }
 
     private suspend fun discoverById(id: Int): List<KaaShow> {
@@ -139,9 +146,12 @@ internal class AnivexaSource {
                 item.optString(it).takeIf(::safeHttps)
             } ?: return@mapNotNull null
             val label = item.optString("label").ifBlank { "Субтитры" }
-            val language = item.optString("lang").ifBlank {
-                item.optString("language").ifBlank {
-                    if (label.contains("english", true)) "en" else "und"
+            val language = item.optString("srclang").ifBlank {
+                item.optString("lang").ifBlank {
+                    item.optString("language").ifBlank {
+                        if (label.contains("english", true) || label.equals("EN", true))
+                            "en" else "und"
+                    }
                 }
             }
             SubtitleTrack(language, label, url)
@@ -165,7 +175,11 @@ internal class AnivexaSource {
         fun name(provider: String): String = mapOf(
             "anineko" to "AniNeko", "anizone" to "AniZone",
             "reanime" to "Reanime", "anibd" to "AniBD",
-            "anidbapp" to "AniDBApp", "mkissa" to "MKissa"
+            "anidbapp" to "AniDBApp", "mkissa" to "MKissa",
+            "animedunya" to "AnimeDunya", "senshi" to "Senshi",
+            "2dhive" to "2DHive", "animenosub" to "AnimeNoSub",
+            "anikoto" to "Anikoto", "animegg" to "AnimeGG",
+            "kaa" to "KAA"
         )[provider] ?: provider
     }
 }

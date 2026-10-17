@@ -264,7 +264,6 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
     var selected by remember(anime.id) { mutableStateOf<KaaShow?>(null) }
     var episodes by remember(anime.id) { mutableStateOf<List<Episode>>(emptyList()) }
     var loadingShows by remember(anime.id) { mutableStateOf(true) }
-    var loadingAlternatives by remember(anime.id) { mutableStateOf(true) }
     var loadingEpisodes by remember(anime.id) { mutableStateOf(false) }
     var sourceError by remember(anime.id) { mutableStateOf<String?>(null) }
     var favorite by remember(anime.id) { mutableStateOf(store.isFavorite(anime.id)) }
@@ -276,26 +275,21 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
     }
 
     LaunchedEffect(anime.id) {
-        loadingShows = true; sourceError = null
+        loadingShows = true
+        sourceError = null
+        candidates = emptyList()
         try {
-            val kaaMatches = source.search(anime)
-            candidates = (kaaMatches + candidates.filter { it.provider != "kaa" })
-                .distinctBy { it.provider + ":" + it.slug }
-        }
-        catch (e: Exception) { sourceError = "Не удалось найти источник: ${e.message}" }
-        finally { loadingShows = false }
-    }
-    LaunchedEffect(anime.id) {
-        loadingAlternatives = true
-        try {
-            val alternatives = source.searchAlternatives(anime)
-            candidates = (candidates + alternatives)
-                .distinctBy { it.provider + ":" + it.slug }
+            source.discoverAvailable(anime) { verified ->
+                candidates = (candidates + verified)
+                    .distinctBy { it.provider + ":" + it.slug }
+                    .sortedWith(compareBy<KaaShow> { it.latencyMs ?: Long.MAX_VALUE }
+                        .thenBy { it.provider })
+            }
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
         } catch (_: Exception) {
-            // Additional providers are optional and do not block KAA.
-        } finally { loadingAlternatives = false }
+            sourceError = "Не удалось проверить видеосерверы. Попробуйте позднее."
+        } finally { loadingShows = false }
     }
     LaunchedEffect(selected?.provider, selected?.slug) {
         val s = selected ?: return@LaunchedEffect
@@ -361,21 +355,20 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
                 Text("Смотреть", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
             }
         }
-        if (loadingShows) item { LoadingSection("Ищем доступные серии...") }
-        if (loadingAlternatives && !loadingShows) item {
-            LoadingSection("Проверяем дополнительные источники...")
+        if (loadingShows) item {
+            LoadingSection("Проверяем доступность видеосерверов...")
         }
-        if (!loadingShows && !loadingAlternatives && candidates.isEmpty()) item {
-            ErrorSection(sourceError ?: "Пока нет доступных серий")
+        if (!loadingShows && candidates.isEmpty()) item {
+            ErrorSection(sourceError ?: "Сейчас нет подтверждённых видеопотоков для этого аниме.")
         }
-        if (!loadingShows && candidates.isNotEmpty()) {
+        if (candidates.isNotEmpty()) {
             item {
                 Text(if (candidates.size == 1) "Доступный источник" else "Источники просмотра",
                     color = Muted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                     fontSize = 13.sp)
             }
-            items(candidates.take(7)) { show ->
-                val chosen = selected?.slug == show.slug
+            items(candidates) { show ->
+                val chosen = selected?.slug == show.slug && selected?.provider == show.provider
                 Row(Modifier.fillMaxWidth().clickable { selected = show }
                     .padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(selected = chosen, onClick = { selected = show })
@@ -391,6 +384,11 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
                         if (details.isNotEmpty()) Text(details.joinToString(" · "),
                             color = Muted, fontSize = 11.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
+                        Text(
+                            show.latencyMs?.let { "Поток проверен · ${it} мс" }
+                                ?: "Поток проверен",
+                            color = Accent, fontSize = 11.sp
+                        )
                     }
                 }
             }

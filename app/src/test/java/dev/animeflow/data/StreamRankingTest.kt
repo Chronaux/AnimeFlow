@@ -43,4 +43,14 @@ class StreamRankingTest {
         assertFalse(AnivexaSource.safeHttps("http://media.example.com/master.m3u8"))
         assertFalse(AnivexaSource.safeHttps("https://localhost/master.m3u8"))
     }
+
+    @Test
+    fun onlyResponsiveHlsSourcesCanAppearInSourcePicker() {
+        val displayed = StreamRanking.verified(listOf(
+            stream("embed-or-timeout", null, true),
+            stream("working-cdn", 94, true),
+            stream("server-error", null)
+        ))
+        assertEquals(listOf("working-cdn"), displayed.map { it.server })
+    }
 }

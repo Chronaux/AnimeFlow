@@ -36,5 +36,9 @@ class AnivexaSourceTest {
         assertTrue(failure.message.orEmpty().contains("HLS"))
         assertTrue(AnivexaSource.validWatchPath(
             "watch/anidbapp/16498/sub/anidbapp-1", "anidbapp", 16498))
+        assertTrue(AnivexaSource.validWatchPath(
+            "watch/2dhive/16498/sub/2dhive-2", "2dhive", 16498))
+        assertEquals("AnimeDunya", AnivexaSource.name("animedunya"))
+        assertEquals("Senshi", AnivexaSource.name("senshi"))
     }
 }

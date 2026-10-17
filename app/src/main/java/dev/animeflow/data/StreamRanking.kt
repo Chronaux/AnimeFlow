@@ -23,6 +23,9 @@ internal object StreamRanking {
                 .thenBy { it.latencyMs ?: Long.MAX_VALUE }
         )
 
+    fun verified(streams: List<StreamInfo>): List<StreamInfo> =
+        rank(streams.filter { it.latencyMs != null })
+
     suspend fun probeAndRank(streams: List<StreamInfo>): List<StreamInfo> = supervisorScope {
         val measured = streams.distinctBy { it.url }.take(12).map { candidate ->
             async {
@@ -35,7 +38,7 @@ internal object StreamRanking {
                 }
             }
         }.awaitAll()
-        // Keep failed probes visible for manual fallback: some CDNs deny Range requests.
-        rank(measured)
+        // A failed probe is not evidence that the video can be played.
+        verified(measured)
     }
 }

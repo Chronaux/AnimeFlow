@@ -30,18 +30,23 @@ internal object Http {
      * verify that the endpoint responds with an HLS playlist. No segments are downloaded.
      */
     suspend fun hlsManifestLatency(stream: StreamInfo): Long? = withContext(Dispatchers.IO) {
+        // Some CDNs reject byte-range requests for manifests. Read the first
+        // playlist line of a regular GET, then close immediately (no segments).
         val request = Request.Builder().url(stream.url)
             .header("User-Agent", "Mozilla/5.0 (Android; AnimeFlow)")
             .header("Accept", "application/vnd.apple.mpegurl,application/x-mpegURL,*/*")
             .header("Referer", stream.referer)
             .header("Origin", stream.origin)
-            .header("Range", "bytes=0-2047")
             .build()
         val started = System.nanoTime()
         probeClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return@withContext null
-            val line = response.body?.source()?.readUtf8Line().orEmpty().trimStart('\uFEFF')
-            if (!line.startsWith("#EXTM3U")) return@withContext null
+            val source = response.body?.source() ?: return@withContext null
+            if (!source.request(7)) return@withContext null
+            val header = source.buffer.clone().readUtf8(
+                minOf(source.buffer.size, 16L)
+            ).trimStart('\uFEFF')
+            if (!header.startsWith("#EXTM3U")) return@withContext null
             (System.nanoTime() - started) / 1_000_000
         }
     }

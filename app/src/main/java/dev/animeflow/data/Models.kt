@@ -14,7 +14,7 @@ data class Anime(
     val genres: List<String>
 )
 
-data class KaaShow(val slug: String, val title: String, val originalTitle: String, val year: Int?, val score: Int, val provider: String = "kaa")
+data class KaaShow(val slug: String, val title: String, val originalTitle: String, val year: Int?, val score: Int, val provider: String = "kaa", val latencyMs: Long? = null)
 
 data class Episode(val number: Int, val slug: String, val title: String, val durationMinutes: Int? = null)
 
