@@ -28,12 +28,18 @@ internal object Http {
     }
 
     suspend fun textGet(url: String): String = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(url).header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36")
-            .header("Accept", "text/html").build()
+        // This is an iframe page: the source site is the legitimate HTTP referer.
+        // The old request omitted it, which can make the player page unreadable
+        // even though the guessed HLS fallback continues to play.
+        val req = Request.Builder().url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36")
+            .header("Referer", "https://kaa.lt/")
+            .header("Accept", "text/html,application/xhtml+xml")
+            .build()
         client.newCall(req).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("Player HTTP ${response.code}")
-            val body = response.body ?: throw IOException("Empty player HTML")
-            if ((body.contentLength()) > 2_000_000L) throw IOException("Unexpected player page size")
+            if (!response.isSuccessful) throw IOException("KAA player HTTP ${response.code}")
+            val body = response.body ?: throw IOException("Плеер вернул пустую страницу")
+            if (body.contentLength() > 2_000_000L) throw IOException("Страница плеера слишком большая")
             body.string().take(2_000_000)
         }
     }
