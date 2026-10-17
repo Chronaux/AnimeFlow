@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
 import dev.animeflow.data.*
 import dev.animeflow.player.PlayerPage
+import dev.animeflow.update.UpdatePromptHost
 import kotlinx.coroutines.delay
 
 private sealed interface Page {
@@ -43,6 +44,7 @@ fun AnimeFlowApp() {
     val kaa = remember { KaaSource() }
     val store = remember { WatchStore(context.applicationContext) }
     var page by remember { mutableStateOf<Page>(Page.Home) }
+    var updateCheckRequest by remember { mutableIntStateOf(0) }
     val goBack = {
         page = when (val p = page) {
             is Page.Player -> Page.Detail(p.anime)
@@ -64,7 +66,9 @@ fun AnimeFlowApp() {
         }
     ) { padding ->
         when (val current = page) {
-            Page.Home -> HomePage(Modifier.padding(padding), repo, onOpen = { page = Page.Detail(it) })
+            Page.Home -> HomePage(Modifier.padding(padding), repo,
+                onOpen = { page = Page.Detail(it) },
+                onCheckUpdates = { updateCheckRequest++ })
             Page.Favorites -> FavoritesPage(Modifier.padding(padding), repo, store,
                 onOpen = { page = Page.Detail(it) })
             is Page.Detail -> DetailPage(Modifier.padding(padding), current.anime, kaa, store,
@@ -73,10 +77,11 @@ fun AnimeFlowApp() {
                 current.episode, kaa, store, onBack = goBack)
         }
     }
+    UpdatePromptHost(updateCheckRequest)
 }
 
 @Composable
-private fun Brand() {
+private fun Brand(onCheckUpdates: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(Accent),
             contentAlignment = Alignment.Center) {
@@ -86,12 +91,16 @@ private fun Brand() {
         Text("Anime", fontWeight = FontWeight.Bold, fontSize = 23.sp, color = Color.White)
         Text("Flow", fontWeight = FontWeight.Bold, fontSize = 23.sp, color = Accent)
         Spacer(Modifier.weight(1f))
-        Text("BETA 0.1.2", color = Muted, fontSize = 10.sp)
+        IconButton(onClick = onCheckUpdates) {
+            Icon(Icons.Default.SystemUpdate, contentDescription = "Проверить обновления", tint = Muted)
+        }
+        Text("BETA 0.1.3", color = Muted, fontSize = 10.sp)
     }
 }
 
 @Composable
-private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime) -> Unit) {
+private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime) -> Unit,
+    onCheckUpdates: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf("Тренды") }
     var anime by remember { mutableStateOf<List<Anime>>(emptyList()) }
@@ -108,7 +117,7 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 26.dp)) {
         item {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 20.dp)) {
-                Brand()
+                Brand(onCheckUpdates)
                 Spacer(Modifier.height(26.dp))
                 Text("Твоя следующая история", fontSize = 28.sp, fontWeight = FontWeight.Bold)
                 Text("Оригинальная озвучка · English subtitles", color = Muted, fontSize = 13.sp)
