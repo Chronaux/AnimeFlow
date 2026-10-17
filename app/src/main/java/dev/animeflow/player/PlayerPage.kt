@@ -206,6 +206,34 @@ private fun selectTrack(player: ExoPlayer, type: Int, option: PlayerTrack) {
         .build()
 }
 
+/**
+ * A fixed resolution must constrain adaptation as well as select a HLS track.
+ * Flush already buffered higher-quality frames by seeking to the same position.
+ */
+private fun selectVideoQuality(player: ExoPlayer, option: PlayerTrack?) {
+    val builder = player.trackSelectionParameters.buildUpon()
+        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+    if (option == null) {
+        builder.setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+            .setMaxVideoBitrate(Int.MAX_VALUE)
+    } else {
+        val format = option.group.getTrackFormat(option.index)
+        builder.setMaxVideoSize(
+            format.width.takeIf { it > 0 } ?: Int.MAX_VALUE,
+            format.height.takeIf { it > 0 } ?: Int.MAX_VALUE
+        )
+        builder.setMaxVideoBitrate(format.bitrate.takeIf { it > 0 } ?: Int.MAX_VALUE)
+        builder.setOverrideForType(
+            TrackSelectionOverride(option.group.mediaTrackGroup, option.index)
+        )
+    }
+    player.trackSelectionParameters = builder.build()
+    if (player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
+        player.seekTo(player.currentPosition)
+    }
+}
+
 @Composable
 private fun EmbeddedPlayer(
     stream: StreamInfo,
@@ -447,11 +475,7 @@ private fun EmbeddedPlayer(
                                     if (qualityLabel == "Авто") Icon(Icons.Default.Check, null)
                                 },
                                 onClick = {
-                                    exo.trackSelectionParameters =
-                                        exo.trackSelectionParameters.buildUpon()
-                                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                                            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
-                                            .build()
+                                    selectVideoQuality(exo, null)
                                     qualityLabel = "Авто"
                                     settingsMenu = false
                                 }
@@ -463,7 +487,7 @@ private fun EmbeddedPlayer(
                                         if (qualityLabel == quality.label) Icon(Icons.Default.Check, null)
                                     },
                                     onClick = {
-                                        selectTrack(exo, C.TRACK_TYPE_VIDEO, quality)
+                                        selectVideoQuality(exo, quality)
                                         qualityLabel = quality.label
                                         settingsMenu = false
                                     }
