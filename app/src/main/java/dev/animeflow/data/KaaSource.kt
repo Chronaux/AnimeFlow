@@ -78,14 +78,32 @@ class KaaSource {
             if (uri.path?.contains("cat-player") != true) continue
             val serverName = item.optString("name", "CatStream")
 
+            val id = uri.getQueryParameter("id")
+            val knownFallback = id?.takeIf {
+                it.matches(Regex("[a-zA-Z0-9_-]{6,160}"))
+            }?.let { "https://hls.krussdomi.com/manifest/$it/master.m3u8" }
+
+            if (emergencyFallback == null && knownFallback != null) {
+                emergencyFallback = StreamInfo(
+                    knownFallback,
+                    "https://krussdomi.com/", "https://krussdomi.com",
+                    "$serverName · резервный HLS"
+                )
+            }
+
             try {
                 val inspection = KaaPlayerParser.inspect(Http.textGet(src))
                 val player = inspection.parsed
-                if (player != null && Uri.parse(player.url).path?.endsWith(".m3u8") == true) {
+                // The Astro manifest and the Astro subtitles are independent.
+                // A DASH/non-standard manifest is NOT grounds to discard WebVTT.
+                val playbackUrl = player?.url ?: knownFallback
+                if (player != null && playbackUrl != null) {
+                    val fallbackUsed = player.url == null
                     val candidate = StreamInfo(
-                        player.url, "https://krussdomi.com/", "https://krussdomi.com",
-                        serverName, player.subtitles,
-                        "Из страницы плеера извлечено дорожек: ${player.subtitles.size}"
+                        playbackUrl, "https://krussdomi.com/", "https://krussdomi.com",
+                        if (fallbackUsed) "$serverName · резервный HLS + WebVTT" else serverName,
+                        player.subtitles,
+                        inspection.reason
                     )
                     if (player.subtitles.any { it.language.equals("en", true) ||
                                 it.language.startsWith("en-", true) ||
@@ -97,23 +115,9 @@ class KaaSource {
                     failures.add("$serverName: ${inspection.reason}")
                 }
             } catch (e: Exception) {
-                // Do not expose expiring stream URL or token in an error message.
                 val reason = if (e.message?.contains("HTTP ") == true)
                     e.message!!.substringAfter("HTTP ").take(3) else "ошибка сети"
                 failures.add("$serverName: не удалось прочитать плеер ($reason)")
-            }
-
-            // This route provides video, but not subtitles. Keep it only as
-            // the last resort so an inaccessible iframe doesn't look like
-            // a genuine "KAA has no subtitle tracks" response.
-            val id = uri.getQueryParameter("id")
-            if (emergencyFallback == null &&
-                id != null && id.matches(Regex("[a-zA-Z0-9_-]{6,160}"))) {
-                emergencyFallback = StreamInfo(
-                    "https://hls.krussdomi.com/manifest/$id/master.m3u8",
-                    "https://krussdomi.com/", "https://krussdomi.com",
-                    "$serverName · резервный HLS"
-                )
             }
         }
         val note = failures.take(3).joinToString("; ")
