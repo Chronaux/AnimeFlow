@@ -24,7 +24,9 @@ class KaaPlayerParserTest {
     }
 
     @Test fun refusesInsecureOrMissingPlayers() {
-        assertNull(KaaPlayerParser.parse(page("http://evil.example/x/master.m3u8")))
+        val parsed = KaaPlayerParser.parse(page("http://evil.example/x/master.m3u8"))
+        assertNull(parsed?.url)
+        assertEquals(1, parsed?.subtitles?.size)
         assertNull(KaaPlayerParser.parse("<html>Unavailable</html>"))
     }
 
@@ -58,5 +60,27 @@ class KaaPlayerParserTest {
         val inspection = KaaPlayerParser.parse("<astro-island props=\"$props\"></astro-island>")
         assertNotNull(inspection)
         assertEquals(0, inspection?.subtitles?.size)
+    }
+
+    @Test fun keepsEnglishSubtitleWhenManifestIsDashNotHls() {
+        val html = page("https://bl.krussdomi.com/manifest/x/manifest.mpd")
+        val inspection = KaaPlayerParser.inspect(html)
+        assertNotNull(inspection.parsed)
+        assertNull(inspection.parsed?.url)
+        assertEquals("en", inspection.parsed?.subtitles?.single()?.language)
+        assertTrue(inspection.reason.contains("резервный HLS"))
+    }
+
+    @Test fun keepsSubtitleIfManifestPointsToUnrecognizedVideoHost() {
+        val html = page("https://cdn.otherhost.example/video/master.m3u8")
+        val parsed = KaaPlayerParser.parse(html)
+        assertNull(parsed?.url)
+        assertEquals("https://subst.krussdomi.com/en.vtt", parsed?.subtitles?.single()?.url)
+    }
+
+    @Test fun doesNotReturnPlayerWhenBothManifestAndSubtitlesAreUnsafe() {
+        val escaped = """{"manifest":[0,"http://unknown.example/master.m3u8"],"subtitles":[1,[[0,{"language":[0,"en"],"name":[0,"English"],"src":[0,"http://unknown.example/en.vtt"]}]]]}"""
+            .replace("\"", "&quot;")
+        assertNull(KaaPlayerParser.parse("<astro-island props=\"$escaped\"></astro-island>"))
     }
 }
