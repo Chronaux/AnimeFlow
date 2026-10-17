@@ -27,4 +27,36 @@ class KaaPlayerParserTest {
         assertNull(KaaPlayerParser.parse(page("http://evil.example/x/master.m3u8")))
         assertNull(KaaPlayerParser.parse("<html>Unavailable</html>"))
     }
+
+    @Test fun readsMultipleSoftSubtitleTracksFromRealWorldAstroShape() {
+        val props = """{"manifest":[0,"//bl.krussdomi.com/x/master.m3u8"],"subtitles":[1,[[0,{"language":[0,"en"],"name":[0,"English"],"src":[0,"https://subst.krussdomi.com/xyz/en.vtt"]}],[0,{"language":[0,"es"],"name":[0,"Spanish"],"src":[0,"https://subst.krussdomi.com/xyz/es.vtt"]}]]]}"""
+            .replace("\"", "&quot;")
+        val html = "<astro-island title=\"A > B\" component-url=\"Other\"></astro-island>" +
+            "<astro-island props='$props' component-url=\"VidstackPlayer\"></astro-island>"
+        val parsed = KaaPlayerParser.inspect(html)
+        assertNotNull(parsed.parsed)
+        assertEquals("https://bl.krussdomi.com/x/master.m3u8", parsed.parsed?.url)
+        assertEquals(listOf("en", "es"), parsed.parsed?.subtitles?.map { it.language })
+    }
+
+    @Test fun extractsFromAstroWithWhitespaceAndReorderedAttributes() {
+        val props = """{"manifest":[0,"https://hls.krussdomi.com/x/master.m3u8"],"subtitles":[1,[[0,{"language":[0,"en"],"name":[0,"English"],"src":[0,"https://subst.krussdomi.com/sub/1.vtt"]}]]]}"""
+            .replace("\"", "&#34;")
+        val html = "<astro-island\n ssr props = \"$props\" uid=\"Z1\"></astro-island>"
+        assertEquals(1, KaaPlayerParser.parse(html)?.subtitles?.size)
+    }
+
+    @Test fun diagnosesMissingPropsInsteadOfMisreportingMissingSubtitles() {
+        val inspection = KaaPlayerParser.inspect("<astro-island props=\"{}\"></astro-island>")
+        assertNull(inspection.parsed)
+        assertTrue(inspection.reason.contains("manifest"))
+    }
+
+    @Test fun rejectsArbitraryExternalSubtitleHosts() {
+        val props = """{"manifest":[0,"https://hls.krussdomi.com/x/master.m3u8"],"subtitles":[1,[[0,{"language":[0,"en"],"name":[0,"English"],"src":[0,"https://other.example/steal.vtt"]}]]]}"""
+            .replace("\"", "&quot;")
+        val inspection = KaaPlayerParser.parse("<astro-island props=\"$props\"></astro-island>")
+        assertNotNull(inspection)
+        assertEquals(0, inspection?.subtitles?.size)
+    }
 }
