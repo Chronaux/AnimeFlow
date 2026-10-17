@@ -64,6 +64,11 @@ class KaaSource {
     suspend fun stream(show: KaaShow, episode: Episode): StreamInfo {
         val data = Http.jsonGet("$base/api/show/${safeSegment(show.slug)}/episode/${safeSegment(episode.slug)}")
         val servers = data.optJSONArray("servers") ?: JSONArray()
+
+        // Examine ALL compatible players. A first server may have a playable manifest
+        // but no external subtitles, while a later server exposes English WebVTT.
+        var parsedWithoutEnglish: StreamInfo? = null
+        var emergencyFallback: StreamInfo? = null
         for (i in 0 until servers.length()) {
             val item = servers.optJSONObject(i) ?: continue
             val src = item.optString("src")
@@ -72,21 +77,37 @@ class KaaSource {
             val host = uri.host.orEmpty().lowercase()
             if (host != "krussdomi.com" && !host.endsWith(".krussdomi.com")) continue
             if (uri.path?.contains("cat-player") != true) continue
-            // The player HTML contains both the current master URI and WebVTT tracks.
+
+            val serverName = item.optString("name", "CatStream")
             val player = runCatching { KaaPlayerParser.parse(Http.textGet(src)) }.getOrNull()
             if (player != null && Uri.parse(player.url).path?.endsWith(".m3u8") == true) {
-                return StreamInfo(player.url, "https://krussdomi.com/", "https://krussdomi.com",
-                    item.optString("name", "CatStream"), player.subtitles)
+                val candidate = StreamInfo(
+                    player.url, "https://krussdomi.com/", "https://krussdomi.com",
+                    serverName, player.subtitles
+                )
+                if (player.subtitles.any { it.language.equals("en", true) ||
+                            it.language.startsWith("en-", true) ||
+                            it.language.equals("eng", true) }) {
+                    return candidate
+                }
+                if (parsedWithoutEnglish == null) parsedWithoutEnglish = candidate
             }
-            // If the player markup changed, a known older HLS route might still work,
-            // but external subtitles cannot be promised in this fallback.
+
+            // Last resort only. This derived URL can play, but may not supply
+            // separate WebVTT tracks. Don't return it before checking other servers.
             val id = uri.getQueryParameter("id")
-            if (id != null && id.matches(Regex("[a-zA-Z0-9_-]{6,160}"))) {
-                return StreamInfo("https://hls.krussdomi.com/manifest/$id/master.m3u8",
-                    "https://krussdomi.com/", "https://krussdomi.com", item.optString("name", "CatStream"))
+            if (emergencyFallback == null &&
+                id != null && id.matches(Regex("[a-zA-Z0-9_-]{6,160}"))) {
+                emergencyFallback = StreamInfo(
+                    "https://hls.krussdomi.com/manifest/$id/master.m3u8",
+                    "https://krussdomi.com/", "https://krussdomi.com",
+                    "$serverName · резервный HLS"
+                )
             }
         }
-        error("Нет прямого HLS-потока. Вероятно, KAA изменил API или сервер для этой серии.")
+        return parsedWithoutEnglish ?: emergencyFallback ?: error(
+            "Нет доступного HLS. KAA мог изменить список серверов или формат плеера."
+        )
     }
 
     private fun safeSegment(value: String): String = value.takeIf { it.matches(Regex("[a-zA-Z0-9_-]+")) }
