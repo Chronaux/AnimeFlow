@@ -79,7 +79,8 @@ class KaaSource {
             val serverName = item.optString("name", "CatStream")
 
             try {
-                val player = KaaPlayerParser.parse(Http.textGet(src))
+                val inspection = KaaPlayerParser.inspect(Http.textGet(src))
+                val player = inspection.parsed
                 if (player != null && Uri.parse(player.url).path?.endsWith(".m3u8") == true) {
                     val candidate = StreamInfo(
                         player.url, "https://krussdomi.com/", "https://krussdomi.com",
@@ -93,7 +94,7 @@ class KaaSource {
                     }
                     if (parsedWithoutEnglish == null) parsedWithoutEnglish = candidate
                 } else {
-                    failures.add("$serverName: на странице нет читаемых Astro/HLS-данных")
+                    failures.add("$serverName: ${inspection.reason}")
                 }
             } catch (e: Exception) {
                 // Do not expose expiring stream URL or token in an error message.
