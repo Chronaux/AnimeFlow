@@ -116,12 +116,13 @@ object UpdateRepository {
             if (!hash.equals(release.sha256, ignoreCase = true)) {
                 throw IOException("SHA-256 APK не совпадает с опубликованной контрольной суммой")
             }
-            val packageInfo = context.packageManager.getPackageArchiveInfo(partial.absolutePath, 0)
+            // Android package parser can require the .apk extension.
+            if (!partial.renameTo(apk)) throw IOException("Не удалось сохранить APK")
+            val packageInfo = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
             if (packageInfo == null || packageInfo.packageName != context.packageName ||
                 packageInfo.longVersionCode != release.versionCode) {
                 throw IOException("APK содержит другой пакет или номер версии")
             }
-            if (!partial.renameTo(apk)) throw IOException("Не удалось сохранить APK")
             withContext(Dispatchers.Main) { progress(100) }
             apk
         } catch (e: Exception) {
