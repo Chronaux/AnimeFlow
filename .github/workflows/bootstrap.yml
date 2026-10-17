@@ -2,7 +2,7 @@ name: Initialize AnimeFlow project
 on:
   push:
     paths:
-      - '.github/bootstrap/source.tar.xz'
+      - '.github/bootstrap/source.tar.xz.b64.06'
   workflow_dispatch:
 
 permissions:
@@ -18,7 +18,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/animeflow-source"
-          tar -xJf .github/bootstrap/source.tar.xz -C "$RUNNER_TEMP/animeflow-source"
+          cat .github/bootstrap/source.tar.xz.b64.* | base64 --decode | tar -xJf - -C "$RUNNER_TEMP/animeflow-source"
           cp -a "$RUNNER_TEMP/animeflow-source/AnimeFlow/." .
           rm -rf .github/bootstrap
           rm -f .github/workflows/bootstrap.yml
