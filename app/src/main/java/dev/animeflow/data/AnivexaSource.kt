@@ -4,6 +4,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -16,23 +19,31 @@ import java.util.concurrent.ConcurrentHashMap
  */
 internal class AnivexaSource {
     private val base = "https://lvrcdn2.rewcrew.lv"
+    // Focus on direct-stream providers observed to return usable video.
+    // Do not probe embed-only/no-result providers on every details screen.
     private val providers = listOf(
-        "anineko", "anizone", "animedunya", "senshi", "2dhive",
-        "animenosub", "reanime", "anikoto", "animegg",
-        "anidbapp", "anibd", "mkissa", "kaa"
+        "anineko", "anizone", "anikoto", "reanime", "mkissa", "anibd", "kaa"
     )
     private data class CacheEntry(val expiresAt: Long, val value: JSONObject)
     private val episodesCache = ConcurrentHashMap<Int, CacheEntry>()
+    private val indexMutex = Mutex()
 
     private suspend fun index(anilistId: Int): JSONObject {
-        val now = System.currentTimeMillis()
-        episodesCache[anilistId]?.takeIf { it.expiresAt > now }?.let { return it.value }
         require(anilistId > 0) { "Некорректный AniList ID" }
-        val response = Http.jsonGet(
-            "$base/episodes/${providers.joinToString("/")}/$anilistId?map=false"
-        )
-        episodesCache[anilistId] = CacheEntry(System.currentTimeMillis() + 5 * 60_000, response)
-        return response
+        episodesCache[anilistId]?.takeIf { it.expiresAt > System.currentTimeMillis() }
+            ?.let { return it.value }
+        // Multiple parallel checks must share one AniList-ID lookup.
+        return indexMutex.withLock {
+            episodesCache[anilistId]?.takeIf {
+                it.expiresAt > System.currentTimeMillis()
+            }?.let { return@withLock it.value }
+            val response = Http.jsonGet(
+                "$base/episodes/${providers.joinToString("/")}/$anilistId?map=false"
+            )
+            episodesCache[anilistId] =
+                CacheEntry(System.currentTimeMillis() + 5 * 60_000, response)
+            response
+        }
     }
 
     suspend fun discover(anime: Anime): List<KaaShow> {
@@ -69,8 +80,10 @@ internal class AnivexaSource {
                 async {
                     permits.withPermit {
                         try {
-                            val episode = episodes(show).firstOrNull { it.number == episodeNumber }
-                            if (episode == null) emptyList() else streams(show, episode)
+                            withTimeoutOrNull(6000) {
+                                val episode = episodes(show).firstOrNull { it.number == episodeNumber }
+                                if (episode == null) emptyList() else streams(show, episode)
+                            } ?: emptyList()
                         } catch (cancel: kotlinx.coroutines.CancellationException) {
                             throw cancel
                         } catch (_: Exception) {

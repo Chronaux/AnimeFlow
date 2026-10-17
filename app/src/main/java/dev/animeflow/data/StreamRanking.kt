@@ -4,6 +4,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Rank by real HLS manifest time-to-first-response, not ICMP or API latency.
@@ -26,19 +30,45 @@ internal object StreamRanking {
     fun verified(streams: List<StreamInfo>): List<StreamInfo> =
         rank(streams.filter { it.latencyMs != null })
 
+    private data class Probe(val latency: Long?, val expiresAt: Long)
+    private val cache = ConcurrentHashMap<String, Probe>()
+
     suspend fun probeAndRank(streams: List<StreamInfo>): List<StreamInfo> = supervisorScope {
+        val permits = Semaphore(6)
         val measured = streams.distinctBy { it.url }.take(12).map { candidate ->
             async {
-                try {
-                    candidate.copy(latencyMs = Http.hlsManifestLatency(candidate))
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    candidate
+                permits.withPermit {
+                    val key = "${candidate.format}|${candidate.url}|${candidate.referer}"
+                    val now = System.currentTimeMillis()
+                    val cached = cache[key]?.takeIf { it.expiresAt > now }
+                    val latency = when {
+                        candidate.latencyMs != null -> candidate.latencyMs
+                        cached != null -> cached.latency
+                        else -> {
+                            val responseTime = try {
+                                withTimeoutOrNull(4000) {
+                                    Http.hlsManifestLatency(candidate)
+                                }
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (_: Exception) {
+                                null
+                            }
+                            if (cache.size > 256) {
+                                cache.entries.removeAll { it.value.expiresAt < now }
+                                if (cache.size > 256) cache.clear()
+                            }
+                            cache[key] = Probe(
+                                responseTime,
+                                System.currentTimeMillis() + if (responseTime != null) 90_000 else 15_000
+                            )
+                            responseTime
+                        }
+                    }
+                    candidate.copy(latencyMs = latency)
                 }
             }
         }.awaitAll()
-        // A failed probe is not evidence that the video can be played.
         verified(measured)
     }
 }

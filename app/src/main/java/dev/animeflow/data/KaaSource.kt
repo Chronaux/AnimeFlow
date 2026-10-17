@@ -21,6 +21,7 @@ class KaaSource {
     private val searchCache = ConcurrentHashMap<Int, CacheEntry<List<KaaShow>>>()
     private val episodesCache = ConcurrentHashMap<String, CacheEntry<List<Episode>>>()
     private val verifiedCache = ConcurrentHashMap<String, CacheEntry<List<StreamInfo>>>()
+    private val discoveryCache = ConcurrentHashMap<Int, CacheEntry<List<KaaShow>>>()
 
     private fun streamKey(show: KaaShow, episode: Episode): String =
         "${show.provider}:${show.slug}:${episode.slug}"
@@ -31,12 +32,17 @@ class KaaSource {
      * all-or-nothing blocking request.
      */
     suspend fun discoverAvailable(anime: Anime, onFound: (KaaShow) -> Unit) = supervisorScope {
+        cached(discoveryCache[anime.id])?.takeIf { it.isNotEmpty() }?.let {
+            it.forEach(onFound)
+            return@supervisorScope
+        }
         val permits = Semaphore(6)
         val seen = ConcurrentHashMap.newKeySet<String>()
+        val verified = java.util.Collections.synchronizedList(ArrayList<KaaShow>())
 
         suspend fun check(show: KaaShow) {
             permits.withPermit {
-                val result = withTimeoutOrNull(9000L) {
+                val result = withTimeoutOrNull(7000L) {
                     try {
                         val preview = previewEpisode(show) ?: return@withTimeoutOrNull null
                         val ranked = StreamRanking.probeAndRank(streams(show, preview))
@@ -53,12 +59,13 @@ class KaaSource {
                     }
                 }
                 if (result != null && seen.add("${show.provider}:${show.slug}")) {
+                    verified.add(result)
                     onFound(result)
                 }
             }
         }
 
-        launch {
+        val kaaJob = launch {
             try {
                 search(anime)
                     .filter { it.score >= 55 && (anime.year == null || it.year == null ||
@@ -68,7 +75,7 @@ class KaaSource {
                 throw cancel
             } catch (_: Exception) { }
         }
-        launch {
+        val extraJob = launch {
             try {
                 searchAlternatives(anime)
                     .map { candidate -> async { check(candidate) } }.awaitAll()
@@ -76,6 +83,13 @@ class KaaSource {
                 throw cancel
             } catch (_: Exception) { }
         }
+        kaaJob.join()
+        extraJob.join()
+        // Reuse successful checks when navigating back.
+        discoveryCache[anime.id] = CacheEntry(
+            System.currentTimeMillis() + 90_000L,
+            synchronized(verified) { verified.toList() }
+        )
     }
 
     private suspend fun previewEpisode(show: KaaShow): Episode? {
@@ -144,11 +158,15 @@ class KaaSource {
 
     suspend fun search(anime: Anime): List<KaaShow> = supervisorScope {
         cached(searchCache[anime.id])?.let { return@supervisorScope it }
-        val terms = searchTerms(anime)
+        val terms = searchTerms(anime).take(5)
         val replies = terms.map { term ->
             async {
-                try { Http.jsonPost("$base/api/fsearch",
-                    JSONObject().put("query", term).put("page", 1)) }
+                try {
+                    withTimeoutOrNull(6500L) {
+                        Http.jsonPost("$base/api/fsearch",
+                            JSONObject().put("query", term).put("page", 1))
+                    } ?: JSONObject()
+                }
                 catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { JSONObject() }
             }
@@ -318,7 +336,10 @@ class KaaSource {
             if (clean.contains("Steel Ball Run", ignoreCase = true))
                 queries.add("Steel Ball Run")
         }
-        return queries.filter { it.length >= 3 }.take(8)
+        val filtered = queries.filter { it.length >= 3 }
+        // The distinctive short title is far more useful than the franchise prefix.
+        return (filtered.filter { it.equals("Steel Ball Run", true) } +
+            filtered.filterNot { it.equals("Steel Ball Run", true) }).distinct().take(6)
     }
 
     private fun safeSegment(value: String): String = value.takeIf { it.matches(Regex("[a-zA-Z0-9_-]+")) }

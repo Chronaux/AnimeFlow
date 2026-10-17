@@ -284,6 +284,8 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
                     .distinctBy { it.provider + ":" + it.slug }
                     .sortedWith(compareBy<KaaShow> { it.latencyMs ?: Long.MAX_VALUE }
                         .thenBy { it.provider })
+                // Show first confirmed source immediately; continue checking the rest.
+                loadingShows = false
             }
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
