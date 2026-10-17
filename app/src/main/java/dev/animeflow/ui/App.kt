@@ -86,7 +86,7 @@ private fun Brand() {
         Text("Anime", fontWeight = FontWeight.Bold, fontSize = 23.sp, color = Color.White)
         Text("Flow", fontWeight = FontWeight.Bold, fontSize = 23.sp, color = Accent)
         Spacer(Modifier.weight(1f))
-        Text("BETA 0.1", color = Muted, fontSize = 10.sp)
+        Text("BETA 0.1.1", color = Muted, fontSize = 10.sp)
     }
 }
 
