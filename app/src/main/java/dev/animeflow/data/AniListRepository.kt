@@ -3,32 +3,49 @@ package dev.animeflow.data
 import org.json.JSONArray
 import org.json.JSONObject
 
-class AniListRepository {
-    private val fields = """
-        id title { english romaji } description(asHtml: false)
-        coverImage { extraLarge large } bannerImage
-        seasonYear averageScore episodes genres
-    """.trimIndent()
+private val ANILIST_MEDIA_FIELDS = """
+    id title { english romaji } description(asHtml: false)
+    coverImage { extraLarge large } bannerImage
+    seasonYear averageScore episodes genres
+""".trimIndent()
 
-    suspend fun discover(search: String = "", popular: Boolean = false): List<Anime> {
-        val isSearch = search.isNotBlank()
-        val args = if (isSearch) "search: \$search, sort: SEARCH_MATCH" else
-            "sort: ${if (popular) "POPULARITY_DESC" else "TRENDING_DESC"}"
-        val query = """
-            query (${'$'}search: String) {
-              Page(page: 1, perPage: 24) {
-                media(type: ANIME, isAdult: false, $args) { $fields }
-              }
+/**
+ * GraphQL rejects unused variable declarations with HTTP 400.
+ * Homepage queries must NOT declare $search; only search queries declare and send it.
+ */
+internal fun buildAniListDiscoverPayload(search: String, popular: Boolean): JSONObject {
+    val term = search.trim()
+    val searching = term.isNotEmpty()
+    val operation = if (searching) "query (\$search: String)" else "query"
+    val sorting = if (searching) "SEARCH_MATCH" else if (popular) "POPULARITY_DESC" else "TRENDING_DESC"
+    val searchArgument = if (searching) "search: \$search, " else ""
+    val query = """
+        $operation {
+          Page(page: 1, perPage: 24) {
+            media(type: ANIME, isAdult: false, ${searchArgument}sort: $sorting) {
+              $ANILIST_MEDIA_FIELDS
             }
-        """.trimIndent()
-        val payload = JSONObject().put("query", query).put("variables", JSONObject().put("search", if (isSearch) search else JSONObject.NULL))
-        val response = Http.jsonPost("https://graphql.anilist.co", payload)
+          }
+        }
+    """.trimIndent()
+    return JSONObject().put("query", query).apply {
+        if (searching) put("variables", JSONObject().put("search", term))
+    }
+}
+
+class AniListRepository {
+    suspend fun discover(search: String = "", popular: Boolean = false): List<Anime> {
+        val response = Http.jsonPost(
+            "https://graphql.anilist.co",
+            buildAniListDiscoverPayload(search, popular)
+        )
         failOnGraphqlErrors(response)
         val media = response.getJSONObject("data").getJSONObject("Page").getJSONArray("media")
         return (0 until media.length()).mapNotNull { media.optJSONObject(it)?.asAnime() }
     }
 
     suspend fun byId(id: Int): Anime? {
+        val fields = ANILIST_MEDIA_FIELDS
         val query = "query (\$id: Int) { Media(id: \$id, type: ANIME) { $fields } }"
         val response = Http.jsonPost("https://graphql.anilist.co",
             JSONObject().put("query", query).put("variables", JSONObject().put("id", id)))
