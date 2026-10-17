@@ -1,6 +1,13 @@
 package dev.animeflow.player
 
 import android.net.Uri
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import androidx.activity.compose.BackHandler
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,6 +56,22 @@ fun PlayerPage(
     var stream by remember(show.slug, episode.slug) { mutableStateOf<StreamInfo?>(null) }
     var error by remember(show.slug, episode.slug) { mutableStateOf<String?>(null) }
     var pending by remember(show.slug, episode.slug) { mutableStateOf(true) }
+    var fullscreen by remember(show.slug, episode.slug) { mutableStateOf(false) }
+    val activity = LocalContext.current.findActivity()
+    BackHandler(enabled = fullscreen) { fullscreen = false }
+
+    if (fullscreen && activity != null) {
+        DisposableEffect(activity) {
+            val oldOrientation = activity.requestedOrientation
+            val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            onDispose {
+                activity.requestedOrientation = oldOrientation
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     LaunchedEffect(show.slug, episode.slug) {
         pending = true
@@ -64,7 +87,7 @@ fun PlayerPage(
     }
 
     Column(modifier.fillMaxSize().background(PageBg)) {
-        Row(
+        if (!fullscreen) Row(
             Modifier.fillMaxWidth().padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -96,10 +119,13 @@ fun PlayerPage(
                     modifier = Modifier.padding(18.dp)
                 )
             }
-            stream != null -> EmbeddedPlayer(stream!!, anime.id, episode.number, store)
+            stream != null -> EmbeddedPlayer(
+                stream!!, anime.id, episode.number, store,
+                fullscreen = fullscreen, onToggleFullscreen = { fullscreen = !fullscreen }
+            )
         }
 
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+        if (!fullscreen) Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
             Text(anime.title, fontWeight = FontWeight.Bold, fontSize = 20.sp)
             Spacer(Modifier.height(5.dp))
             Text(
@@ -117,6 +143,15 @@ fun PlayerPage(
             )
         }
     }
+}
+
+private fun Context.findActivity(): Activity? {
+    var candidate: Context = this
+    while (candidate is ContextWrapper) {
+        if (candidate is Activity) return candidate
+        candidate = candidate.baseContext
+    }
+    return candidate as? Activity
 }
 
 /** A precise stream track, not a fabricated list of fixed 360/720/1080p options. */
@@ -165,6 +200,7 @@ private fun isEnglish(track: PlayerTrack): Boolean =
 
 private fun selectTrack(player: ExoPlayer, type: Int, option: PlayerTrack) {
     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+        .clearOverridesOfType(type)
         .setTrackTypeDisabled(type, false)
         .setOverrideForType(TrackSelectionOverride(option.group.mediaTrackGroup, option.index))
         .build()
@@ -175,7 +211,9 @@ private fun EmbeddedPlayer(
     stream: StreamInfo,
     animeId: Int,
     episodeNumber: Int,
-    store: WatchStore
+    store: WatchStore,
+    fullscreen: Boolean,
+    onToggleFullscreen: () -> Unit
 ) {
     val context = LocalContext.current
     var playbackError by remember(stream.url) { mutableStateOf<String?>(null) }
@@ -190,7 +228,7 @@ private fun EmbeddedPlayer(
                 .build()
         }
         val http = DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Android; AnimeFlow/0.1.2)")
+            .setUserAgent("Mozilla/5.0 (Android; AnimeFlow/0.1.4)")
             .setDefaultRequestProperties(
                 mapOf("Referer" to stream.referer, "Origin" to stream.origin)
             )
@@ -231,6 +269,7 @@ private fun EmbeddedPlayer(
     var touchedSubtitles by remember(exo) { mutableStateOf(false) }
     var textDisabled by remember(exo) { mutableStateOf(false) }
     var qualityLabel by remember(exo) { mutableStateOf("Авто") }
+    var decodedHeight by remember(exo) { mutableIntStateOf(0) }
     var audioLabel by remember(exo) { mutableStateOf("Японский · авто") }
     var subtitleLabel by remember(exo) { mutableStateOf("English · авто") }
     var subMenu by remember(exo) { mutableStateOf(false) }
@@ -241,6 +280,10 @@ private fun EmbeddedPlayer(
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 playbackError = "Ошибка воспроизведения: ${error.errorCodeName}"
+            }
+
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                decodedHeight = videoSize.height
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -291,7 +334,8 @@ private fun EmbeddedPlayer(
     val audios = remember(currentTracks) { tracksOf(currentTracks, C.TRACK_TYPE_AUDIO) }
     val selectedSubtitle = subtitles.firstOrNull { it.group.isTrackSelected(it.index) }
 
-    Column {
+    Column(if (fullscreen) Modifier.fillMaxSize().background(Color.Black) else Modifier.fillMaxWidth()) {
+        Box(if (fullscreen) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
         AndroidView(
             factory = { c ->
                 PlayerView(c).apply {
@@ -303,9 +347,22 @@ private fun EmbeddedPlayer(
                     subtitleView?.setApplyEmbeddedStyles(true)
                 }
             },
-            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+            modifier = Modifier.fillMaxSize(),
             update = { it.player = exo }
         )
+        IconButton(
+            onClick = onToggleFullscreen,
+            modifier = Modifier.align(Alignment.TopEnd)
+                .padding(9.dp)
+                .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(11.dp))
+        ) {
+            Icon(
+                if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                contentDescription = if (fullscreen) "Выйти из полного экрана" else "Во весь экран",
+                tint = Color.White
+            )
+        }
+        }
 
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
@@ -444,10 +501,13 @@ private fun EmbeddedPlayer(
             }
         }
 
+        if (!fullscreen) {
         val hasEnglish = subtitles.any(::isEnglish)
         val trackMessage = when {
             subtitles.isEmpty() && stream.subtitles.isEmpty() ->
-                "KAA не передал субтитры этой серии. Возможен резервный HLS без WebVTT."
+                "Дорожки не извлечены. ${stream.extractionNote.ifBlank {
+                    "KAA мог предоставить субтитры отдельно от HLS."
+                }}"
             subtitles.isEmpty() ->
                 "KAA предоставил ${stream.subtitles.size} дорожек WebVTT, но плеер их не загрузил. " +
                     "Возможно, CDN отказал в доступе к файлам субтитров."
@@ -462,8 +522,9 @@ private fun EmbeddedPlayer(
         )
         if (videos.isNotEmpty()) {
             Text(
-                "Видео: ${if (qualityLabel == "Авто") "адаптивное качество" else qualityLabel}" +
-                    " · доступно ${videos.size} вариантов",
+                "Выбрано: ${if (qualityLabel == "Авто") "Авто" else qualityLabel}" +
+                    " · фактически: ${if (decodedHeight > 0) "${decodedHeight}p" else "определяется"}" +
+                    " · вариантов: ${videos.size}",
                 color = Muted, fontSize = 11.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp)
             )
@@ -476,5 +537,6 @@ private fun EmbeddedPlayer(
                 fontSize = 12.sp
             )
         }
+        } // Only display the diagnostics below video in portrait mode.
     }
 }
