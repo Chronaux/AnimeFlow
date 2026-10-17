@@ -1,0 +1,136 @@
+name: Publish Android Update
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: "Changes shown to users in the update dialog"
+        required: false
+        type: string
+        default: "Bug fixes and improvements"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: animeflow-release-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check required GitHub secrets and recover signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          UPDATES_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in KEYSTORE_B64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD UPDATES_TOKEN; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing secret for $name. See docs/UPDATES.md"
+              exit 1
+            fi
+          done
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/animeflow-release.p12"
+          chmod 600 "$RUNNER_TEMP/animeflow-release.p12"
+          echo "ANIMEFLOW_KEYSTORE_PATH=$RUNNER_TEMP/animeflow-release.p12" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMGR="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          test -n "$SDKMGR"
+          yes | "$SDKMGR" --licenses >/dev/null || true
+          "$SDKMGR" --install "platforms;android-36" "build-tools;35.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Unit tests and signed release APK
+        env:
+          ANIMEFLOW_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANIMEFLOW_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANIMEFLOW_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease
+
+      - name: Verify signature and extract build metadata
+        id: metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          "$SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          DETAILS="$("$SDK_ROOT/build-tools/35.0.0/aapt" dump badging "$APK" | head -n 1)"
+          echo "$DETAILS"
+          PKG="$(printf '%s\n' "$DETAILS" | sed -n "s/.*name='\([^']*\)'.*/\1/p")"
+          VERSION_CODE="$(printf '%s\n' "$DETAILS" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
+          VERSION_NAME="$(printf '%s\n' "$DETAILS" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          test "$PKG" = "dev.animeflow"
+          [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]
+          [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          SHA256="$(sha256sum "$APK" | cut -d ' ' -f 1)"
+          mkdir -p dist
+          cp "$APK" "dist/AnimeFlow-$VERSION_NAME.apk"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AnimeFlow-signed-release
+          path: dist/AnimeFlow-*.apk
+          if-no-files-found: error
+
+      - name: Publish immutable release and update public manifest
+        env:
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+          VERSION_CODE: ${{ steps.metadata.outputs.version_code }}
+          VERSION_NAME: ${{ steps.metadata.outputs.version_name }}
+          SHA256: ${{ steps.metadata.outputs.sha256 }}
+          NOTES: ${{ inputs.release_notes }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET="Chronaux/AnimeFlow-Updates"
+          TAG="v$VERSION_NAME"
+          if gh release view "$TAG" --repo "$TARGET" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists. Increase versionCode and versionName."
+            exit 1
+          fi
+          NOTES="${NOTES:-Bug fixes and improvements}"
+          gh release create "$TAG" "dist/AnimeFlow-$VERSION_NAME.apk" \
+            --repo "$TARGET" --title "AnimeFlow $VERSION_NAME" --notes "$NOTES" --latest
+          URL="https://github.com/$TARGET/releases/download/$TAG/AnimeFlow-$VERSION_NAME.apk"
+          jq -n \
+            --argjson schema 1 \
+            --argjson versionCode "$VERSION_CODE" \
+            --arg versionName "$VERSION_NAME" \
+            --arg packageName "dev.animeflow" \
+            --arg apkUrl "$URL" \
+            --arg sha256 "$SHA256" \
+            --arg notes "$NOTES" \
+            '{schema:$schema,versionCode:$versionCode,versionName:$versionName,packageName:$packageName,apkUrl:$apkUrl,sha256:$sha256,notes:$notes}' > latest.json
+          EXISTING_SHA="$(gh api "repos/$TARGET/contents/latest.json" --jq '.sha')"
+          CONTENT="$(base64 -w 0 latest.json)"
+          gh api -X PUT "repos/$TARGET/contents/latest.json" \
+            -f message="release: publish AnimeFlow $VERSION_NAME metadata" \
+            -f branch="main" -f sha="$EXISTING_SHA" -f content="$CONTENT" >/dev/null
+          echo "Published $TAG, SHA256=$SHA256, versionCode=$VERSION_CODE" >> "$GITHUB_STEP_SUMMARY"
