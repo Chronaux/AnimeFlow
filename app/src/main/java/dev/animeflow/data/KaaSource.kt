@@ -3,17 +3,38 @@ package dev.animeflow.data
 import org.json.JSONArray
 import org.json.JSONObject
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.ConcurrentHashMap
 
 /** KAA JSON endpoints, observed in third-party clients Oct 2026. Subject to upstream changes. */
 class KaaSource {
     private val base = "https://kaa.lt"
+    private val alternate = AnivexaSource()
+    private data class CacheEntry<T>(val until: Long, val data: T)
+    private val searchCache = ConcurrentHashMap<Int, CacheEntry<List<KaaShow>>>()
+    private val episodesCache = ConcurrentHashMap<String, CacheEntry<List<Episode>>>()
+
+    suspend fun searchAlternatives(anime: Anime): List<KaaShow> =
+        alternate.discover(anime)
+
+    suspend fun alternatives(animeId: Int, episodeNumber: Int, exclude: String?): List<StreamInfo> =
+        alternate.availableStreams(animeId, episodeNumber, exclude)
+
+    private fun <T> cached(entry: CacheEntry<T>?): T? =
+        entry?.takeIf { it.until > System.currentTimeMillis() }?.data
 
     suspend fun search(anime: Anime): List<KaaShow> {
+        cached(searchCache[anime.id])?.let { return it }
         val term = anime.englishTitle.ifBlank { anime.romajiTitle }.take(70)
         if (term.isBlank()) return emptyList()
         val json = Http.jsonPost("$base/api/fsearch", JSONObject().put("query", term).put("page", 1))
         val list = json.optJSONArray("result") ?: JSONArray()
-        return (0 until list.length()).mapNotNull { i ->
+        val found = (0 until list.length()).mapNotNull { i ->
             val item = list.optJSONObject(i) ?: return@mapNotNull null
             val slug = item.optString("slug")
             if (!slug.matches(Regex("[A-Za-z0-9_-]+"))) return@mapNotNull null
@@ -25,25 +46,45 @@ class KaaSource {
             KaaShow(slug, en.ifBlank { orig }, orig, item.optInt("year").takeIf { it > 1900 },
                 (matchScore(en.ifBlank { orig }, anime.title) * 100).toInt())
         }.distinctBy { it.slug }.sortedByDescending { it.score }
+        searchCache[anime.id] = CacheEntry(System.currentTimeMillis() + 4 * 60_000, found)
+        return found
     }
 
     suspend fun episodes(show: KaaShow): List<Episode> {
+        if (show.provider != "kaa") return alternate.episodes(show)
+        cached(episodesCache[show.slug])?.let { return it }
         val slug = safeSegment(show.slug)
         val showInfo = Http.jsonGet("$base/api/show/$slug")
         if (showInfo.optString("type") == "movie") {
             val full = Regex("/(ep-[0-9]+-[a-zA-Z0-9]+)\\b").find(showInfo.optString("watch_uri"))?.groupValues?.get(1)
-            if (full != null) return listOf(Episode(1, full, "Movie"))
+            if (full != null) return listOf(Episode(1, full, "Movie")).also {
+                episodesCache[slug] = CacheEntry(System.currentTimeMillis() + 4 * 60_000, it)
+            }
         }
         val first = episodePage(slug, 1)
         val collected = ArrayList<Episode>()
         readEpisodes(first, collected)
         val pages = first.optJSONArray("pages") ?: JSONArray()
-        // Upper bound protects against broken APIs and unbounded requests.
-        for (i in 1 until minOf(pages.length(), 25)) {
-            val pageNumber = pages.optJSONObject(i)?.optInt("number")?.takeIf { it > 0 } ?: continue
-            runCatching { readEpisodes(episodePage(slug, pageNumber), collected) }
+        // Parallel page requests with bounded concurrency and graceful partial failures.
+        val pageNumbers = (1 until minOf(pages.length(), 25)).mapNotNull { i ->
+            pages.optJSONObject(i)?.optInt("number")?.takeIf { it > 1 }
+        }.distinct()
+        val more = supervisorScope {
+            val permits = Semaphore(4)
+            pageNumbers.map { n ->
+                async {
+                    permits.withPermit {
+                        try { episodePage(slug, n) }
+                        catch (cancel: CancellationException) { throw cancel }
+                        catch (_: Exception) { null }
+                    }
+                }
+            }.awaitAll()
         }
-        return collected.distinctBy { it.number }.sortedBy { it.number }
+        more.filterNotNull().forEach { readEpisodes(it, collected) }
+        return collected.distinctBy { it.number }.sortedBy { it.number }.also {
+            episodesCache[slug] = CacheEntry(System.currentTimeMillis() + 4 * 60_000, it)
+        }
     }
 
     private suspend fun episodePage(slug: String, ep: Int): JSONObject =
@@ -61,70 +102,58 @@ class KaaSource {
         }
     }
 
-    suspend fun stream(show: KaaShow, episode: Episode): StreamInfo {
+    /** All candidate HLS links, including each independent CatStream host from KAA. */
+    suspend fun streams(show: KaaShow, episode: Episode): List<StreamInfo> {
+        if (show.provider != "kaa") return alternate.streams(show, episode)
         val data = Http.jsonGet("$base/api/show/${safeSegment(show.slug)}/episode/${safeSegment(episode.slug)}")
         val servers = data.optJSONArray("servers") ?: JSONArray()
-        var parsedWithoutEnglish: StreamInfo? = null
-        var emergencyFallback: StreamInfo? = null
-        val failures = mutableListOf<String>()
-
-        for (i in 0 until servers.length()) {
-            val item = servers.optJSONObject(i) ?: continue
+        val inputs = (0 until minOf(servers.length(), 10)).mapNotNull { i ->
+            val item = servers.optJSONObject(i) ?: return@mapNotNull null
             val src = item.optString("src")
-            val uri = runCatching { Uri.parse(src) }.getOrNull() ?: continue
-            if (uri.scheme != "https") continue
+            val uri = runCatching { Uri.parse(src) }.getOrNull() ?: return@mapNotNull null
+            if (uri.scheme != "https") return@mapNotNull null
             val host = uri.host.orEmpty().lowercase()
-            if (host != "krussdomi.com" && !host.endsWith(".krussdomi.com")) continue
-            if (uri.path?.contains("cat-player") != true) continue
-            val serverName = item.optString("name", "CatStream")
-
-            val id = uri.getQueryParameter("id")
-            val knownFallback = id?.takeIf {
-                it.matches(Regex("[a-zA-Z0-9_-]{6,160}"))
-            }?.let { "https://hls.krussdomi.com/manifest/$it/master.m3u8" }
-
-            if (emergencyFallback == null && knownFallback != null) {
-                emergencyFallback = StreamInfo(
-                    knownFallback,
-                    "https://krussdomi.com/", "https://krussdomi.com",
-                    "$serverName · резервный HLS"
-                )
-            }
-
-            try {
-                val inspection = KaaPlayerParser.inspect(Http.textGet(src))
-                val player = inspection.parsed
-                // The Astro manifest and the Astro subtitles are independent.
-                // A DASH/non-standard manifest is NOT grounds to discard WebVTT.
-                val playbackUrl = player?.url ?: knownFallback
-                if (player != null && playbackUrl != null) {
-                    val fallbackUsed = player.url == null
-                    val candidate = StreamInfo(
-                        playbackUrl, "https://krussdomi.com/", "https://krussdomi.com",
-                        if (fallbackUsed) "$serverName · резервный HLS + WebVTT" else serverName,
-                        player.subtitles,
-                        inspection.reason
-                    )
-                    if (player.subtitles.any { it.language.equals("en", true) ||
-                                it.language.startsWith("en-", true) ||
-                                it.language.equals("eng", true) }) {
-                        return candidate
-                    }
-                    if (parsedWithoutEnglish == null) parsedWithoutEnglish = candidate
-                } else {
-                    failures.add("$serverName: ${inspection.reason}")
-                }
-            } catch (e: Exception) {
-                val reason = if (e.message?.contains("HTTP ") == true)
-                    e.message!!.substringAfter("HTTP ").take(3) else "ошибка сети"
-                failures.add("$serverName: не удалось прочитать плеер ($reason)")
-            }
+            if (host != "krussdomi.com" && !host.endsWith(".krussdomi.com")) return@mapNotNull null
+            if (uri.path?.contains("cat-player") != true) return@mapNotNull null
+            item
         }
-        val note = failures.take(3).joinToString("; ")
-        return parsedWithoutEnglish ?: emergencyFallback?.copy(
-            extractionNote = "Субтитры не проверены: $note"
-        ) ?: error("Не удалось получить HLS. $note")
+        val results = supervisorScope {
+            val permits = Semaphore(3)
+            inputs.map { item ->
+                async {
+                    permits.withPermit {
+                        val src = item.optString("src")
+                        val uri = Uri.parse(src)
+                        val serverName = item.optString("name", "CatStream")
+                        val fallback = uri.getQueryParameter("id")?.takeIf {
+                            it.matches(Regex("[a-zA-Z0-9_-]{6,160}"))
+                        }?.let { "https://hls.krussdomi.com/manifest/$it/master.m3u8" }
+                        try {
+                            val inspection = KaaPlayerParser.inspect(Http.textGet(src))
+                            val parsed = inspection.parsed
+                            val playback = parsed?.url ?: fallback
+                            if (playback == null) null else StreamInfo(
+                                playback, "https://krussdomi.com/", "https://krussdomi.com",
+                                serverName, parsed?.subtitles ?: emptyList(), inspection.reason
+                            )
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            fallback?.let {
+                                StreamInfo(it, "https://krussdomi.com/", "https://krussdomi.com",
+                                    "$serverName · HLS")
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+        }.filterNotNull().distinctBy { it.url }
+        if (results.isEmpty()) error("Видеосерверы недоступны")
+        return results
     }
+
+    suspend fun stream(show: KaaShow, episode: Episode): StreamInfo =
+        streams(show, episode).first()
 
     private fun safeSegment(value: String): String = value.takeIf { it.matches(Regex("[a-zA-Z0-9_-]+")) }
         ?: throw IllegalArgumentException("Недопустимый идентификатор источника")

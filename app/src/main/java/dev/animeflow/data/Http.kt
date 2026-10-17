@@ -14,9 +14,37 @@ import java.util.concurrent.TimeUnit
 internal object Http {
     private val client = OkHttpClient.Builder()
         .followRedirects(true)
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(18, TimeUnit.SECONDS)
         .build()
+
+    private val probeClient = client.newBuilder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(3, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
+        .build()
+
+    /**
+     * Measure a small HLS manifest request from the phone's own network, and
+     * verify that the endpoint responds with an HLS playlist. No segments are downloaded.
+     */
+    suspend fun hlsManifestLatency(stream: StreamInfo): Long? = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(stream.url)
+            .header("User-Agent", "Mozilla/5.0 (Android; AnimeFlow)")
+            .header("Accept", "application/vnd.apple.mpegurl,application/x-mpegURL,*/*")
+            .header("Referer", stream.referer)
+            .header("Origin", stream.origin)
+            .header("Range", "bytes=0-2047")
+            .build()
+        val started = System.nanoTime()
+        probeClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@withContext null
+            val line = response.body?.source()?.readUtf8Line().orEmpty().trimStart('\uFEFF')
+            if (!line.startsWith("#EXTM3U")) return@withContext null
+            (System.nanoTime() - started) / 1_000_000
+        }
+    }
 
     suspend fun jsonGet(url: String): JSONObject = withContext(Dispatchers.IO) {
         val req = Request.Builder().url(url).header("User-Agent", "AnimeFlow/0.1 (Android)")

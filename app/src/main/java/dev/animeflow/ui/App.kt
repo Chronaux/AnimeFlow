@@ -264,6 +264,7 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
     var selected by remember(anime.id) { mutableStateOf<KaaShow?>(null) }
     var episodes by remember(anime.id) { mutableStateOf<List<Episode>>(emptyList()) }
     var loadingShows by remember(anime.id) { mutableStateOf(true) }
+    var loadingAlternatives by remember(anime.id) { mutableStateOf(true) }
     var loadingEpisodes by remember(anime.id) { mutableStateOf(false) }
     var sourceError by remember(anime.id) { mutableStateOf<String?>(null) }
     var favorite by remember(anime.id) { mutableStateOf(store.isFavorite(anime.id)) }
@@ -276,11 +277,27 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
 
     LaunchedEffect(anime.id) {
         loadingShows = true; sourceError = null
-        try { candidates = source.search(anime) }
+        try {
+            val kaaMatches = source.search(anime)
+            candidates = (kaaMatches + candidates.filter { it.provider != "kaa" })
+                .distinctBy { it.provider + ":" + it.slug }
+        }
         catch (e: Exception) { sourceError = "Не удалось найти источник: ${e.message}" }
         finally { loadingShows = false }
     }
-    LaunchedEffect(selected?.slug) {
+    LaunchedEffect(anime.id) {
+        loadingAlternatives = true
+        try {
+            val alternatives = source.searchAlternatives(anime)
+            candidates = (candidates + alternatives)
+                .distinctBy { it.provider + ":" + it.slug }
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            // Additional providers are optional and do not block KAA.
+        } finally { loadingAlternatives = false }
+    }
+    LaunchedEffect(selected?.provider, selected?.slug) {
         val s = selected ?: return@LaunchedEffect
         loadingEpisodes = true; sourceError = null; episodes = emptyList()
         try { episodes = source.episodes(s) }
@@ -345,12 +362,15 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
             }
         }
         if (loadingShows) item { LoadingSection("Ищем доступные серии...") }
-        if (!loadingShows && candidates.isEmpty()) item {
+        if (loadingAlternatives && !loadingShows) item {
+            LoadingSection("Проверяем дополнительные источники...")
+        }
+        if (!loadingShows && !loadingAlternatives && candidates.isEmpty()) item {
             ErrorSection(sourceError ?: "Пока нет доступных серий")
         }
         if (!loadingShows && candidates.isNotEmpty()) {
             item {
-                Text(if (candidates.size == 1) "Доступная версия" else "Выберите версию",
+                Text(if (candidates.size == 1) "Доступный источник" else "Источники просмотра",
                     color = Muted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                     fontSize = 13.sp)
             }
@@ -361,7 +381,9 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
                     RadioButton(selected = chosen, onClick = { selected = show })
                     Spacer(Modifier.width(5.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(show.title, fontSize = 14.sp, maxLines = 2)
+                        Text(if (show.provider == "kaa") "KAA · ${show.title}"
+                            else AnivexaSource.name(show.provider.removePrefix("anivexa:")),
+                            fontSize = 14.sp, maxLines = 2)
                         val details = listOfNotNull(
                             show.year?.toString(),
                             show.originalTitle.takeIf { it.isNotBlank() && it != show.title }

@@ -41,6 +41,9 @@ import dev.animeflow.ui.Muted
 import dev.animeflow.ui.PageBg
 import dev.animeflow.ui.SurfaceOne
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.CancellationException
 
 @Composable
 fun PlayerPage(
@@ -52,10 +55,13 @@ fun PlayerPage(
     store: WatchStore,
     onBack: () -> Unit
 ) {
-    var stream by remember(show.slug, episode.slug) { mutableStateOf<StreamInfo?>(null) }
-    var error by remember(show.slug, episode.slug) { mutableStateOf<String?>(null) }
-    var pending by remember(show.slug, episode.slug) { mutableStateOf(true) }
-    var fullscreen by remember(show.slug, episode.slug) { mutableStateOf(false) }
+    var stream by remember(show.provider, show.slug, episode.slug) { mutableStateOf<StreamInfo?>(null) }
+    var servers by remember(show.provider, show.slug, episode.slug) {
+        mutableStateOf<List<StreamInfo>>(emptyList())
+    }
+    var error by remember(show.provider, show.slug, episode.slug) { mutableStateOf<String?>(null) }
+    var pending by remember(show.provider, show.slug, episode.slug) { mutableStateOf(true) }
+    var fullscreen by remember(show.provider, show.slug, episode.slug) { mutableStateOf(false) }
     val activity = LocalContext.current.findActivity()
     BackHandler(enabled = fullscreen) { fullscreen = false }
 
@@ -72,17 +78,41 @@ fun PlayerPage(
         }
     }
 
-    LaunchedEffect(show.slug, episode.slug) {
+    LaunchedEffect(show.provider, show.slug, episode.slug) {
         pending = true
         stream = null
+        servers = emptyList()
         error = null
-        try {
-            stream = source.stream(show, episode)
-        } catch (e: Exception) {
-            error = e.message ?: "Поток недоступен"
-        } finally {
-            pending = false
+        var lastError: String? = null
+
+        suspend fun accept(newServers: List<StreamInfo>) {
+            if (newServers.isEmpty()) return
+            val ranked = StreamRanking.probeAndRank(newServers)
+            servers = StreamRanking.rank(servers + ranked)
+            if (stream == null) {
+                stream = servers.firstOrNull()
+                pending = false
+            }
         }
+
+        supervisorScope {
+            launch {
+                try { accept(source.streams(show, episode)) }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (e: Exception) { lastError = e.message }
+            }
+            launch {
+                try {
+                    accept(source.alternatives(
+                        anime.id, episode.number,
+                        show.provider.takeIf { it != "kaa" }
+                    ))
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (e: Exception) { lastError = e.message }
+            }
+        }
+        if (stream == null) error = lastError ?: "Не удалось получить видео"
+        pending = false
     }
 
     Column(modifier.fillMaxSize().background(PageBg)) {
@@ -119,6 +149,8 @@ fun PlayerPage(
             }
             stream != null -> EmbeddedPlayer(
                 stream!!, anime.id, episode.number, store,
+                availableServers = servers,
+                onSelectServer = { chosen -> stream = chosen },
                 fullscreen = fullscreen, onToggleFullscreen = { fullscreen = !fullscreen }
             )
         }
@@ -228,6 +260,8 @@ private fun EmbeddedPlayer(
     animeId: Int,
     episodeNumber: Int,
     store: WatchStore,
+    availableServers: List<StreamInfo>,
+    onSelectServer: (StreamInfo) -> Unit,
     fullscreen: Boolean,
     onToggleFullscreen: () -> Unit
 ) {
@@ -385,6 +419,12 @@ private fun EmbeddedPlayer(
             ) {
                 if (settingsSection == "root") {
                     DropdownMenuItem(
+                        text = { Text("Сервер · ${stream.server}") },
+                        leadingIcon = { Icon(Icons.Default.Dns, null) },
+                        onClick = { settingsSection = "servers" },
+                        enabled = availableServers.size > 1
+                    )
+                    DropdownMenuItem(
                         text = { Text("Субтитры · " +
                             if (textDisabled) "Выкл." else if (subtitles.isNotEmpty()) "Доступны" else "Не найдены") },
                         leadingIcon = { Icon(Icons.Default.Subtitles, null) },
@@ -412,6 +452,33 @@ private fun EmbeddedPlayer(
                     )
                     HorizontalDivider()
                     when (settingsSection) {
+                        "servers" -> {
+                            availableServers.forEach { candidate ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(candidate.server, maxLines = 1)
+                                            Text(
+                                                candidate.latencyMs?.let { "$it мс" }
+                                                    ?: "Скорость не определена",
+                                                color = Muted, fontSize = 11.sp
+                                            )
+                                        }
+                                    },
+                                    trailingIcon = {
+                                        if (stream.url == candidate.url)
+                                            Icon(Icons.Default.Check, null)
+                                    },
+                                    onClick = {
+                                        settingsMenu = false
+                                        if (stream.url != candidate.url) {
+                                            store.save(animeId, episodeNumber, exo.currentPosition)
+                                            onSelectServer(candidate)
+                                        }
+                                    }
+                                )
+                            }
+                        }
                         "subs" -> {
                             DropdownMenuItem(
                                 text = { Text("Выкл.") },

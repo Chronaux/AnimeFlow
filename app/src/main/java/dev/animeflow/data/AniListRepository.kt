@@ -2,6 +2,7 @@ package dev.animeflow.data
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 private val ANILIST_MEDIA_FIELDS = """
     id title { english romaji } description(asHtml: false)
@@ -34,14 +35,23 @@ internal fun buildAniListDiscoverPayload(search: String, popular: Boolean): JSON
 }
 
 class AniListRepository {
+    private data class Cache(val until: Long, val items: List<Anime>)
+    private val discoverCache = ConcurrentHashMap<String, Cache>()
+
     suspend fun discover(search: String = "", popular: Boolean = false): List<Anime> {
+        val key = "${search.trim().lowercase()}:${popular}"
+        discoverCache[key]?.takeIf { it.until > System.currentTimeMillis() }?.let { return it.items }
         val response = Http.jsonPost(
             "https://graphql.anilist.co",
             buildAniListDiscoverPayload(search, popular)
         )
         failOnGraphqlErrors(response)
         val media = response.getJSONObject("data").getJSONObject("Page").getJSONArray("media")
-        return (0 until media.length()).mapNotNull { media.optJSONObject(it)?.asAnime() }
+        val items = (0 until media.length()).mapNotNull { media.optJSONObject(it)?.asAnime() }
+        discoverCache[key] = Cache(
+            System.currentTimeMillis() + if (search.isBlank()) 90_000 else 45_000, items
+        )
+        return items
     }
 
     suspend fun byId(id: Int): Anime? {
