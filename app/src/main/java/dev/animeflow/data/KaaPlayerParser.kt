@@ -77,7 +77,7 @@ object KaaPlayerParser {
     }
 
     private fun attribute(tag: String, name: String): String? {
-        val prefix = Regex("""\\b${Regex.escape(name)}\\s*=\\s*(['"])""", RegexOption.IGNORE_CASE)
+        val prefix = Regex("""\b${Regex.escape(name)}\s*=\s*([\'"])""", RegexOption.IGNORE_CASE)
             .find(tag) ?: return null
         val quote = prefix.groupValues[1][0]
         val start = prefix.range.last + 1
