@@ -64,11 +64,10 @@ class KaaSource {
     suspend fun stream(show: KaaShow, episode: Episode): StreamInfo {
         val data = Http.jsonGet("$base/api/show/${safeSegment(show.slug)}/episode/${safeSegment(episode.slug)}")
         val servers = data.optJSONArray("servers") ?: JSONArray()
-
-        // Examine ALL compatible players. A first server may have a playable manifest
-        // but no external subtitles, while a later server exposes English WebVTT.
         var parsedWithoutEnglish: StreamInfo? = null
         var emergencyFallback: StreamInfo? = null
+        val failures = mutableListOf<String>()
+
         for (i in 0 until servers.length()) {
             val item = servers.optJSONObject(i) ?: continue
             val src = item.optString("src")
@@ -77,24 +76,35 @@ class KaaSource {
             val host = uri.host.orEmpty().lowercase()
             if (host != "krussdomi.com" && !host.endsWith(".krussdomi.com")) continue
             if (uri.path?.contains("cat-player") != true) continue
-
             val serverName = item.optString("name", "CatStream")
-            val player = runCatching { KaaPlayerParser.parse(Http.textGet(src)) }.getOrNull()
-            if (player != null && Uri.parse(player.url).path?.endsWith(".m3u8") == true) {
-                val candidate = StreamInfo(
-                    player.url, "https://krussdomi.com/", "https://krussdomi.com",
-                    serverName, player.subtitles
-                )
-                if (player.subtitles.any { it.language.equals("en", true) ||
-                            it.language.startsWith("en-", true) ||
-                            it.language.equals("eng", true) }) {
-                    return candidate
+
+            try {
+                val player = KaaPlayerParser.parse(Http.textGet(src))
+                if (player != null && Uri.parse(player.url).path?.endsWith(".m3u8") == true) {
+                    val candidate = StreamInfo(
+                        player.url, "https://krussdomi.com/", "https://krussdomi.com",
+                        serverName, player.subtitles,
+                        "Из страницы плеера извлечено дорожек: ${player.subtitles.size}"
+                    )
+                    if (player.subtitles.any { it.language.equals("en", true) ||
+                                it.language.startsWith("en-", true) ||
+                                it.language.equals("eng", true) }) {
+                        return candidate
+                    }
+                    if (parsedWithoutEnglish == null) parsedWithoutEnglish = candidate
+                } else {
+                    failures.add("$serverName: на странице нет читаемых Astro/HLS-данных")
                 }
-                if (parsedWithoutEnglish == null) parsedWithoutEnglish = candidate
+            } catch (e: Exception) {
+                // Do not expose expiring stream URL or token in an error message.
+                val reason = if (e.message?.contains("HTTP ") == true)
+                    e.message!!.substringAfter("HTTP ").take(3) else "ошибка сети"
+                failures.add("$serverName: не удалось прочитать плеер ($reason)")
             }
 
-            // Last resort only. This derived URL can play, but may not supply
-            // separate WebVTT tracks. Don't return it before checking other servers.
+            // This route provides video, but not subtitles. Keep it only as
+            // the last resort so an inaccessible iframe doesn't look like
+            // a genuine "KAA has no subtitle tracks" response.
             val id = uri.getQueryParameter("id")
             if (emergencyFallback == null &&
                 id != null && id.matches(Regex("[a-zA-Z0-9_-]{6,160}"))) {
@@ -105,9 +115,10 @@ class KaaSource {
                 )
             }
         }
-        return parsedWithoutEnglish ?: emergencyFallback ?: error(
-            "Нет доступного HLS. KAA мог изменить список серверов или формат плеера."
-        )
+        val note = failures.take(3).joinToString("; ")
+        return parsedWithoutEnglish ?: emergencyFallback?.copy(
+            extractionNote = "Субтитры не проверены: $note"
+        ) ?: error("Не удалось получить HLS. $note")
     }
 
     private fun safeSegment(value: String): String = value.takeIf { it.matches(Regex("[a-zA-Z0-9_-]+")) }
