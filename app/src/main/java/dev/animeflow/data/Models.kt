@@ -17,14 +17,14 @@ data class Anime(
 
 data class KaaShow(val slug: String, val title: String, val originalTitle: String, val year: Int?, val score: Int, val provider: String = "kaa", val latencyMs: Long? = null, val hasEnglishSubs: Boolean = false)
 
-data class Episode(val number: Int, val slug: String, val title: String, val durationMinutes: Int? = null)
+data class Episode(val number: Int, val slug: String, val title: String, val durationMinutes: Int? = null, val thumbnail: String = "")
 
 data class SubtitleTrack(val language: String, val label: String, val url: String, val mimeType: String = "text/vtt")
 
 data class StreamInfo(val url: String, val referer: String, val origin: String,
     val server: String, val subtitles: List<SubtitleTrack> = emptyList(),
     val extractionNote: String = "", val latencyMs: Long? = null,
-    val format: String = "hls")
+    val format: String = "hls", val hardSub: Boolean = false)
 
 
 internal fun normalizeSubtitleLanguage(language: String, label: String): String = when {

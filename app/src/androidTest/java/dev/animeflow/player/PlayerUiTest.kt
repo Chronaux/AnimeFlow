@@ -8,6 +8,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -15,6 +16,16 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.animeflow.data.Episode
+import dev.animeflow.data.Anime
+import dev.animeflow.data.AniPmSource
+import dev.animeflow.data.WatchStore
+import dev.animeflow.data.StreamRanking
+import dev.animeflow.ui.AnimeFeedCard
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import org.junit.Assume.assumeTrue
 import dev.animeflow.ui.AnimeFlowTheme
 import dev.animeflow.ui.PageBg
 import org.junit.Assert.*
@@ -28,12 +39,12 @@ import java.io.File
 class PlayerUiTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun screenshot(name: String) {
+    private fun screenshot(name: String, fullWindow: Boolean = false) {
         compose.waitForIdle()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val folder = File(instrumentation.targetContext.getExternalFilesDir(null), "player-ui")
         folder.mkdirs()
-        compose.onRoot().captureToImage().asAndroidBitmap().let { bitmap ->
+        (if (fullWindow) instrumentation.uiAutomation.takeScreenshot() else compose.onRoot().captureToImage().asAndroidBitmap()).let { bitmap ->
             File(folder,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
             bitmap.recycle()
         }
@@ -54,7 +65,7 @@ class PlayerUiTest {
         compose.setContent {
             TestScene {
                 Column(Modifier.fillMaxSize().background(PageBg).statusBarsPadding().navigationBarsPadding()) {
-                    PlayerChrome(PlayerChromeState(60_000,1_512_000,playing=playing,canSeek=true),
+                    PlayerChrome(PlayerChromeState(60_000,1_512_000,playing=playing,canSeek=true,bufferedPositionMs=240_000),
                         current.number, fullscreen=false,
                         onPlayPause={playing=!playing}, onSeek={}, onSkip={skip=it},
                         onToggleFullscreen={fullscreen=true}, onInteraction={}, onScrubbing={},
@@ -102,4 +113,78 @@ class PlayerUiTest {
         compose.onNodeWithContentDescription("Вперёд на 10 секунд").assertIsNotEnabled()
         screenshot("player-loading")
     }
+    @Test fun videoGesturesSeekInBothDirectionsAndRestoreSpeedOnRelease() {
+        var delta = 0L
+        var holding by mutableStateOf(false)
+        val holdEvents = mutableListOf<Boolean>()
+        var taps = 0
+        compose.setContent { TestScene {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                PlayerGestureSurface(true, onTap={taps++}, onSkip={delta+=it}, onHoldSpeed={holding=it;holdEvents+=it}, modifier=Modifier.fillMaxSize())
+            }
+        } }
+        compose.onNodeWithTag("player-gesture-surface").performTouchInput {
+            doubleClick(Offset(width * .85f, height * .5f))
+        }
+        compose.runOnIdle { assertEquals(10_000L,delta) }
+        compose.onNodeWithTag("player-gesture-surface").performTouchInput {
+            doubleClick(Offset(width * .15f, height * .5f))
+        }
+        compose.runOnIdle { assertEquals(0L,delta) }
+        compose.onNodeWithTag("player-gesture-surface").performTouchInput { longClick(center, durationMillis=800) }
+        compose.runOnIdle { assertTrue(holdEvents.contains(true)); assertFalse(holding) }
+    }
+
+    @Test fun catalogUsesCompactWideFeedCards() {
+        val anime = Anime(154587,"Frieren: Beyond Journey’s End","Frieren","Sousou no Frieren","","","",2023,93,28,listOf("Adventure"),52991)
+        var opened = false
+        compose.setContent { TestScene {
+            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                AnimeFeedCard(anime,onClick={opened=true})
+            }
+        } }
+        compose.onNodeWithText(anime.title).assertExists()
+        screenshot("catalog-feed")
+        compose.onNodeWithText(anime.title).performClick()
+        compose.runOnIdle { assertTrue(opened) }
+    }
+
+    @Test fun liveBackupCanPlayJapaneseVideoWithEnglishSubtitlesWhenCdnIsReachable() {
+        val anime = Anime(154587,"Frieren: Beyond Journey’s End","Frieren: Beyond Journey’s End","Sousou no Frieren","","","",2023,93,28,listOf("Adventure"),52991)
+        val stream = runBlocking {
+            try { withTimeoutOrNull(35_000) {
+                val adapter = AniPmSource()
+                val show = adapter.show(anime) ?: return@withTimeoutOrNull null
+                val episode = adapter.episodes(show).firstOrNull() ?: return@withTimeoutOrNull null
+                StreamRanking.probeAndRank(adapter.streams(show,episode)).firstOrNull { StreamRanking.hasEnglish(it) && !it.hardSub }
+            } } catch (_: Exception) { null }
+        }
+        assumeTrue("Live API/CDN unavailable from this runner; deterministic controls tests still run",stream!=null)
+        val candidate = requireNotNull(stream)
+        val store = WatchStore(InstrumentationRegistry.getInstrumentation().targetContext)
+        store.save(anime.id,1,0)
+        val ready = AtomicBoolean(false)
+        val firstFrame = AtomicBoolean(false)
+        val failure = AtomicReference<String?>(null)
+        compose.setContent { TestScene {
+            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                EmbeddedPlayer(candidate,anime.id,1,store,listOf(candidate),onSelectServer={},
+                    onStreamFailed={_,reason->failure.set(reason)},fullscreen=false,onToggleFullscreen={},
+                    title=anime.title,onBack={},onReady={ready.set(true)},onFirstFrame={firstFrame.set(true)})
+            }
+        } }
+        compose.waitUntil(timeoutMillis=45_000) { failure.get()!=null || (ready.get() && firstFrame.get() && store.position(anime.id,1)>1000) }
+        assertNull("Playback error",failure.get())
+        assertTrue(ready.get())
+        assertTrue("Video must render a real frame",firstFrame.get())
+        compose.onAllNodesWithText("English",substring=true).onFirst().assertExists()
+        assertTrue("Playback position must advance",store.position(anime.id,1)>1000)
+        compose.onNodeWithTag("player-gesture-surface").performTouchInput { click(Offset(width*.95f,height*.45f)) }
+        screenshot("live-backup-player",fullWindow=true)
+        compose.onNodeWithContentDescription("Настройки плеера").performClick()
+        compose.onNodeWithText("Качество · Авто").performClick()
+        compose.onNodeWithText("Авто · адаптивное").assertIsDisplayed()
+        screenshot("player-quality-sheet",fullWindow=true)
+    }
+
 }

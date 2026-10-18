@@ -1,0 +1,43 @@
+package dev.animeflow.ui
+
+import android.graphics.Bitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import dev.animeflow.MainActivity
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+/** Exercise the actual app navigation; no substitute navigation fixture. */
+@RunWith(AndroidJUnit4::class)
+class AppNavigationTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    private fun screenshot(name: String) {
+        compose.waitForIdle()
+        val dir = File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null),"player-ui")
+        dir.mkdirs()
+        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        File(dir,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
+        bitmap.recycle()
+    }
+
+    @Test fun searchBackAndLibraryTabsWorkInTheRealApp() {
+        compose.onNodeWithText("Поиск").performClick()
+        compose.onNodeWithText("Поиск аниме").assertExists()
+        screenshot("app-search")
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText("AnimeFlow").assertExists()
+        compose.onNodeWithText("Библиотека").performClick()
+        compose.onNodeWithText("Избранное").assertIsDisplayed()
+        compose.onNodeWithText("История").performClick()
+        compose.onNodeWithText("Здесь появятся просмотренные тайтлы.").assertExists()
+        screenshot("app-library")
+        compose.onNodeWithText("Главная").performClick()
+        compose.onNodeWithText("AnimeFlow").assertExists()
+    }
+}

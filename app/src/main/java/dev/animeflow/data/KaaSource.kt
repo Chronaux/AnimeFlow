@@ -9,6 +9,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
@@ -18,10 +20,15 @@ class KaaSource {
     private val base = "https://kaa.lt"
     private val alternate = AnivexaSource()
     private val dunya = AnimeDunyaSource()
+    private val anipm = AniPmSource()
     private data class CacheEntry<T>(val until: Long, val data: T)
     private val searchCache = ConcurrentHashMap<Int, CacheEntry<List<KaaShow>>>()
     private val episodesCache = ConcurrentHashMap<String, CacheEntry<List<Episode>>>()
     private val verifiedCache = ConcurrentHashMap<String, CacheEntry<List<StreamInfo>>>()
+    private val extractionComplete = ConcurrentHashMap<String, Long>()
+    private val pageCache = ConcurrentHashMap<String, CacheEntry<JSONObject>>()
+    private val pageLocks = Array(32) { Mutex() }
+    private val episodeLocks = Array(32) { Mutex() }
     private val discoveryCache = ConcurrentHashMap<Int, CacheEntry<List<KaaShow>>>()
 
     private fun streamKey(show: KaaShow, episode: Episode): String =
@@ -36,9 +43,12 @@ class KaaSource {
         searchCache.remove(animeId)
         discoveryCache.remove(animeId)
         verifiedCache.clear()
+        extractionComplete.clear()
         episodesCache.clear()
+        pageCache.clear()
         alternate.invalidate(animeId)
         dunya.invalidate()
+        anipm.invalidate(animeId)
         StreamRanking.invalidate()
     }
 
@@ -54,24 +64,23 @@ class KaaSource {
 
         suspend fun check(show: KaaShow) {
             permits.withPermit {
-                val result = withTimeoutOrNull(7000L) {
+                val result = withTimeoutOrNull(if (show.provider == "anipm") 14_000L else 7000L) {
                     try {
                         val preview = previewEpisode(show) ?: return@withTimeoutOrNull null
                         var first: KaaShow? = null
-                        val ranked = StreamRanking.probeAndRank(streams(show, preview)) { stream ->
-                            if (first == null) {
-                                first = show.copy(latencyMs = stream.latencyMs,
-                                    hasEnglishSubs = StreamRanking.hasEnglish(stream))
-                                verifiedCache[streamKey(show, preview)] = CacheEntry(
-                                    System.currentTimeMillis() + 90_000L, listOf(stream))
-                                if (seen.add("${show.provider}:${show.slug}")) {
-                                    verified.add(first!!)
-                                    onFound(first!!)
+                        streams(show, preview) { candidates ->
+                            StreamRanking.probeAndRank(candidates) { stream ->
+                                cacheVerified(show, preview, listOf(stream))
+                                if (first == null) {
+                                    first = show.copy(latencyMs = stream.latencyMs,
+                                        hasEnglishSubs = StreamRanking.hasEnglish(stream))
+                                    if (seen.add("${show.provider}:${show.slug}")) {
+                                        verified.add(first!!)
+                                        onFound(first!!)
+                                    }
                                 }
                             }
                         }
-                        if (ranked.isNotEmpty()) verifiedCache[streamKey(show, preview)] =
-                            CacheEntry(System.currentTimeMillis() + 90_000L, ranked)
                         first
                     } catch (cancel: CancellationException) {
                         throw cancel
@@ -111,9 +120,15 @@ class KaaSource {
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { }
         }
+        val anipmJob = launch {
+            try { withTimeoutOrNull(22_000L) { anipm.show(anime)?.let { check(it) } } }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { }
+        }
         kaaJob.join()
         extraJob.join()
         dunyaJob.join()
+        anipmJob.join()
         // Reuse successful checks when navigating back.
         discoveryCache[anime.id] = CacheEntry(
             System.currentTimeMillis() + 90_000L,
@@ -150,6 +165,16 @@ class KaaSource {
         anime: Anime, episodeNumber: Int, exclude: String?,
         onStreams: suspend (List<StreamInfo>) -> Unit
     ) = supervisorScope {
+        launch {
+            try {
+                if (exclude != "anipm") anipm.show(anime)?.let { show ->
+                    episodes(show).firstOrNull { it.number == episodeNumber }?.let { ep ->
+                        streams(show, ep, onStreams)
+                    }
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { }
+        }
         launch {
             try {
                 if (exclude != "dunya") dunya.show(anime)?.let { show ->
@@ -236,18 +261,25 @@ class KaaSource {
 
     suspend fun episodes(show: KaaShow): List<Episode> {
         if (episodesCache.size > 96) episodesCache.clear()
+        if (show.provider == "anipm") return anipm.episodes(show)
         if (show.provider == "dunya") return dunya.episodes(show)
         if (show.provider != "kaa") return alternate.episodes(show)
         cached(episodesCache[show.slug])?.let { return it }
+        return episodeLocks[(show.slug.hashCode() and Int.MAX_VALUE) % episodeLocks.size].withLock {
+        cached(episodesCache[show.slug])?.let { return@withLock it }
         val slug = safeSegment(show.slug)
-        val showInfo = Http.jsonGet("$base/api/show/$slug")
-        if (showInfo.optString("type") == "movie") {
-            val full = Regex("/(ep-[0-9]+-[a-zA-Z0-9]+)\\b").find(showInfo.optString("watch_uri"))?.groupValues?.get(1)
-            if (full != null) return listOf(Episode(1, full, "Movie")).also {
-                episodesCache[slug] = CacheEntry(System.currentTimeMillis() + 4 * 60_000, it)
+        val first = try { episodePage(slug, 1) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { JSONObject() }
+        if ((first.optJSONArray("result")?.length() ?: 0) == 0) {
+            val showInfo = Http.jsonGet("$base/api/show/$slug")
+            if (showInfo.optString("type") == "movie") {
+                val full = Regex("/(ep-[0-9]+-[a-zA-Z0-9]+)\\b").find(showInfo.optString("watch_uri"))?.groupValues?.get(1)
+                if (full != null) return@withLock listOf(Episode(1, full, "Movie")).also {
+                    episodesCache[slug] = CacheEntry(System.currentTimeMillis() + 4 * 60_000, it)
+                }
             }
         }
-        val first = episodePage(slug, 1)
         val collected = ArrayList<Episode>()
         readEpisodes(first, collected)
         val pages = first.optJSONArray("pages") ?: JSONArray()
@@ -268,8 +300,9 @@ class KaaSource {
             }.awaitAll()
         }
         more.filterNotNull().forEach { readEpisodes(it, collected) }
-        return collected.distinctBy { it.number }.sortedBy { it.number }.also {
+        collected.distinctBy { it.number }.sortedBy { it.number }.also {
             episodesCache[slug] = CacheEntry(System.currentTimeMillis() + 4 * 60_000, it)
+        }
         }
     }
 
@@ -279,8 +312,36 @@ class KaaSource {
         return fromEps ?: page.optInt("number").takeIf { it > 0 }
     }
 
-    private suspend fun episodePage(slug: String, ep: Int): JSONObject =
-        Http.jsonGet("$base/api/show/$slug/episodes?ep=$ep&lang=ja-JP")
+    private suspend fun episodePage(slug: String, ep: Int): JSONObject {
+        val key = "$slug:$ep"
+        return pageLocks[(key.hashCode() and Int.MAX_VALUE) % pageLocks.size].withLock {
+            cached(pageCache[key])?.let { return@withLock it }
+            val response = Http.jsonGet("$base/api/show/$slug/episodes?ep=$ep&lang=ja-JP")
+            if (pageCache.size > 256) pageCache.clear()
+            pageCache[key] = CacheEntry(System.currentTimeMillis() + 240_000, response)
+            response
+        }
+    }
+
+    internal fun cacheVerified(show: KaaShow, episode: Episode, streams: List<StreamInfo>) {
+        val key = streamKey(show, episode)
+        if (verifiedCache.size > 128) verifiedCache.clear()
+        verifiedCache.compute(key) { _, old -> CacheEntry(System.currentTimeMillis() + 90_000,
+            StreamRanking.verified(cached(old).orEmpty() + streams)) }
+    }
+
+    fun reject(show: KaaShow, episode: Episode, stream: StreamInfo) {
+        StreamRanking.invalidate(stream)
+        val key = streamKey(show, episode)
+        extractionComplete.remove(key)
+        verifiedCache.computeIfPresent(key) { _, old -> old.copy(data = old.data.filterNot { it.url == stream.url }) }
+    }
+
+    suspend fun preload(show: KaaShow, episode: Episode) {
+        streams(show, episode) { candidates ->
+            StreamRanking.probeAndRank(candidates) { cacheVerified(show, episode, listOf(it)) }
+        }
+    }
 
     private fun readEpisodes(json: JSONObject, output: MutableList<Episode>) {
         val rows = json.optJSONArray("result") ?: return
@@ -290,16 +351,33 @@ class KaaSource {
             val hash = row.optString("slug")
             if (number < 1 || number > 10000 || !hash.matches(Regex("[a-zA-Z0-9_-]+"))) continue
             output += Episode(number, "ep-$number-$hash", row.optString("title").takeUnless { it == "null" }.orEmpty(),
-                row.optLong("duration_ms").takeIf { it > 0 }?.div(60000)?.toInt())
+                row.optLong("duration_ms").takeIf { it > 0 }?.div(60000)?.toInt(),
+                row.optJSONObject("thumbnail")?.optString("sm")?.takeIf {
+                    it.matches(Regex("[a-zA-Z0-9/_-]+"))
+                }?.let { "$base/image/thumbnail/$it.webp" }.orEmpty())
         }
     }
 
     /** All candidate HLS links, including each independent CatStream host from KAA. */
-    suspend fun streams(show: KaaShow, episode: Episode): List<StreamInfo> {
+    suspend fun streams(show: KaaShow, episode: Episode,
+        onCandidates: suspend (List<StreamInfo>) -> Unit = {}): List<StreamInfo> {
         if (verifiedCache.size > 128) verifiedCache.clear()
-        cached(verifiedCache[streamKey(show, episode)])?.let { return it }
-        if (show.provider == "dunya") return dunya.streams(show, episode)
-        if (show.provider != "kaa") return alternate.streams(show, episode)
+        val key = streamKey(show, episode)
+        val previous = cached(verifiedCache[key]).orEmpty()
+        if (previous.isNotEmpty()) {
+            onCandidates(previous)
+            if ((extractionComplete[key] ?: 0) > System.currentTimeMillis()) return previous
+            // A details-screen check may have been cancelled after its first result.
+            // Keep that instant start, then finish collecting the remaining backups.
+        }
+        fun complete(candidates: List<StreamInfo>): List<StreamInfo> {
+            if (extractionComplete.size > 128) extractionComplete.clear()
+            extractionComplete[key] = System.currentTimeMillis() + 90_000
+            return StreamRanking.rank(previous + candidates)
+        }
+        if (show.provider == "anipm") return complete(anipm.streams(show, episode, onCandidates))
+        if (show.provider == "dunya") return complete(dunya.streams(show, episode).also { onCandidates(it) })
+        if (show.provider != "kaa") return complete(alternate.streams(show, episode).also { onCandidates(it) })
         val data = Http.jsonGet("$base/api/show/${safeSegment(show.slug)}/episode/${safeSegment(episode.slug)}")
         val servers = data.optJSONArray("servers") ?: JSONArray()
         val inputs = (0 until minOf(servers.length(), 12)).mapNotNull { i ->
@@ -329,7 +407,7 @@ class KaaSource {
                         val fallback = uri.getQueryParameter("id")?.takeIf {
                             it.matches(Regex("[a-zA-Z0-9_-]{6,160}"))
                         }?.let { "https://hls.krussdomi.com/manifest/$it/master.m3u8" }
-                        try {
+                        val candidate = try {
                             val trustedHost = uri.host.orEmpty().lowercase()
                             val inspect = trustedHost == "krussdomi.com" ||
                                 trustedHost.endsWith(".krussdomi.com")
@@ -350,12 +428,13 @@ class KaaSource {
                                     "$serverName · HLS")
                             }
                         }
+                        candidate?.also { onCandidates(listOf(it)) }
                     }
                 }
             }.awaitAll()
         }.filterNotNull()
         if (results.isEmpty()) error("Видеосерверы недоступны")
-        return StreamRanking.rank(results)
+        return complete(results)
     }
 
     suspend fun stream(show: KaaShow, episode: Episode): StreamInfo =

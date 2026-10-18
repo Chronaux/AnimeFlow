@@ -54,8 +54,10 @@ class AniListRepository(
     private data class Cache(val until: Long, val items: List<Anime>)
     private val discoverCache = ConcurrentHashMap<String, Cache>()
     private val detailCache = ConcurrentHashMap<Int, Pair<Long, Anime>>()
-    private val detailMutex = Mutex()
-    private fun key(search: String, popular: Boolean) = "${search.trim().lowercase(Locale.ROOT)}:$popular"
+    private val discoverLocks = Array(32) { Mutex() }
+    private val detailLocks = Array(32) { Mutex() }
+    private val cardCache = ConcurrentHashMap<Int, Pair<Long, Anime>>()
+    private fun key(search: String, popular: Boolean) = "${search.trim().lowercase(Locale.ROOT)}:${search.isBlank() && popular}"
     private fun diskFile(popular: Boolean) = cacheDir?.resolve("anilist-${if (popular) "popular" else "trending"}.json")
 
     fun memoryDiscover(search: String, popular: Boolean): List<Anime> = discoverCache[key(search, popular)]?.items.orEmpty()
@@ -70,14 +72,18 @@ class AniListRepository(
                 if (!file.exists() || System.currentTimeMillis() - file.lastModified() > 6 * 60 * 60_000L)
                     return@withContext emptyList()
                 val rows = JSONArray(file.readText())
-                (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.asAnime() }
+                val items = (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.asAnime() }
+                discoverCache[key(search, popular)] = Cache(file.lastModified() + 90_000, items)
+                rememberCards(items)
+                items
             }.getOrDefault(emptyList())
         }
     }
 
-    suspend fun discover(search: String = "", popular: Boolean = false): List<Anime> {
+    suspend fun discover(search: String = "", popular: Boolean = false, forceRefresh: Boolean = false): List<Anime> {
         val key = key(search, popular)
-        discoverCache[key]?.takeIf { it.until > System.currentTimeMillis() }?.let { return it.items }
+        return discoverLocks[(key.hashCode() and Int.MAX_VALUE) % discoverLocks.size].withLock {
+        if (!forceRefresh) discoverCache[key]?.takeIf { it.until > System.currentTimeMillis() }?.let { return@withLock it.items }
         val response = request(buildAniListDiscoverPayload(search, popular))
         failOnGraphqlErrors(response)
         val media = response.getJSONObject("data").getJSONObject("Page").getJSONArray("media")
@@ -94,10 +100,19 @@ class AniListRepository(
                 }
             }
         }
-        return items
+        rememberCards(items)
+        items
+        }
     }
 
-    suspend fun byId(id: Int): Anime? = detailMutex.withLock {
+    private fun rememberCards(items: List<Anime>) {
+        if (cardCache.size > 512) cardCache.entries.removeAll { it.value.first < System.currentTimeMillis() }
+        if (cardCache.size > 512) cardCache.clear()
+        val until = System.currentTimeMillis() + 10 * 60_000
+        items.forEach { cardCache[it.id] = until to it }
+    }
+
+    suspend fun byId(id: Int): Anime? = detailLocks[(id and Int.MAX_VALUE) % detailLocks.size].withLock {
         detailCache[id]?.takeIf { it.first > System.currentTimeMillis() }?.let { return@withLock it.second }
         val query = "query (\$id: Int) { Media(id: \$id, type: ANIME) { $ANILIST_MEDIA_FIELDS } }"
         val response = request(
@@ -106,13 +121,17 @@ class AniListRepository(
         response.optJSONObject("data")?.optJSONObject("Media")?.asAnime()?.also {
             if (detailCache.size >= 128) detailCache.clear()
             detailCache[id] = (System.currentTimeMillis() + 10 * 60_000) to it
+            rememberCards(listOf(it))
         }
     }
 
     /** Favorites use batches instead of a serial request for every title. */
     suspend fun byIds(ids: List<Int>): List<Anime> {
-        val found = ArrayList<Anime>()
-        for (batch in ids.distinct().filter { it > 0 }.chunked(50)) {
+        val now = System.currentTimeMillis()
+        val wanted = ids.distinct().filter { it > 0 }
+        val found = wanted.mapNotNull { cardCache[it]?.takeIf { row -> row.first > now }?.second }.toMutableList()
+        val ready = found.mapTo(HashSet()) { it.id }
+        for (batch in wanted.filterNot { it in ready }.chunked(50)) {
             val query = "query (\$ids: [Int]) { Page(perPage: 50) { media(id_in: \$ids, type: ANIME) { $ANILIST_CARD_FIELDS } } }"
             val response = request(JSONObject().put("query", query)
                 .put("variables", JSONObject().put("ids", JSONArray(batch))))
@@ -120,7 +139,9 @@ class AniListRepository(
             val rows = response.getJSONObject("data").getJSONObject("Page").getJSONArray("media")
             found += (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.asAnime() }
         }
-        return ids.mapNotNull { id -> found.firstOrNull { it.id == id } }
+        rememberCards(found)
+        val byId = found.associateBy { it.id }
+        return ids.mapNotNull(byId::get)
     }
 
     private fun failOnGraphqlErrors(response: JSONObject) {

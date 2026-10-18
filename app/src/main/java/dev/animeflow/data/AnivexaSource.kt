@@ -76,7 +76,9 @@ internal class AnivexaSource {
             val number = item.optInt("number").takeIf { it in 1..10000 } ?: return@mapNotNull null
             val watchPath = item.optString("id")
             if (!validWatchPath(watchPath, provider, id)) return@mapNotNull null
-            Episode(number, watchPath, item.optString("title").takeUnless { it == "null" }.orEmpty())
+            Episode(number, watchPath, item.optString("title").takeUnless { it == "null" }.orEmpty(),
+                item.optInt("duration").takeIf { it > 0 }?.div(60),
+                item.optString("image").takeIf(::safeHttps).orEmpty())
         }.distinctBy { it.number }.sortedBy { it.number }
     }
 
@@ -184,7 +186,7 @@ internal class AnivexaSource {
             "animedunya" to "AnimeDunya", "senshi" to "Senshi",
             "2dhive" to "2DHive", "animenosub" to "AnimeNoSub",
             "anikoto" to "Anikoto", "animegg" to "AnimeGG",
-            "dunya" to "AnimeDunya", "kaa" to "KAA"
+            "dunya" to "AnimeDunya", "kaa" to "KAA", "anipm" to "Ani.pm"
         )[provider] ?: provider
     }
 }

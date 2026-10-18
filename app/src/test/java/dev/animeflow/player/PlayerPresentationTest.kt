@@ -26,4 +26,12 @@ class PlayerPresentationTest {
         assertEquals(episodes, filterPlayerEpisodes(episodes," "))
         assertTrue(filterPlayerEpisodes(episodes,"missing").isEmpty())
     }
+    @Test fun timelineTouchCoordinatesMatchTheDrawnTrackEndpoints() {
+        assertEquals(0f,seekFraction(6f,300f,6f),0f)
+        assertEquals(.5f,seekFraction(150f,300f,6f),.0001f)
+        assertEquals(1f,seekFraction(294f,300f,6f),0f)
+        assertEquals(0f,seekFraction(-50f,300f,6f),0f)
+        assertEquals(1f,seekFraction(500f,300f,6f),0f)
+    }
+
 }
