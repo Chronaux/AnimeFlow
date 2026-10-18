@@ -7,6 +7,13 @@ import org.junit.Test
 class AnivexaSourceTest {
     private val source = AnivexaSource()
 
+    @Test fun secondaryServerIsStillEligibleForManifestVerification() {
+        val response = JSONObject("""{"streams":[
+            {"url":"https://cdn.example.com/backup.m3u8","type":"hls","isActive":false}
+        ]}""")
+        assertEquals(1, source.parseStreamResponse("senshi", response).size)
+    }
+
     @Test fun embedOnlySourceExplainsWhyPlaybackIsUnavailable() {
         val response = JSONObject("""{"streams":[
             {"url":"https://example.com/embed?id=1","type":"embed","server":"SR"},
@@ -51,3 +58,4 @@ class AnivexaSourceTest {
         assertEquals("Senshi", AnivexaSource.name("senshi"))
     }
 }
+

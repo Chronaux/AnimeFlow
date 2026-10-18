@@ -104,7 +104,6 @@ internal class AnivexaSource {
             parseSubtitles(response.optJSONArray("tracks"))
         val playable = (0 until streams.length()).mapNotNull { i ->
             val item = streams.optJSONObject(i) ?: return@mapNotNull null
-            if (item.has("isActive") && !item.optBoolean("isActive")) return@mapNotNull null
             val url = item.optString("url")
             val format = item.optString("type").lowercase()
             if (format !in setOf("hls", "dash") || !safeHttps(url)) {
