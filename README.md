@@ -48,7 +48,7 @@
   на другой сервер; при неудаче показывает причину и кнопку повтора.
   Если дополнительный API недоступен, KAA продолжает работать.
 - Media3 / ExoPlayer: собственный плеер для HLS и DASH, VTT/SRT/ASS/TTML-дорожки, автоматический приоритет JP/EN,
-  возобновление просмотра, стандартные контролы.
+  возобновление просмотра, панель управления Compose в теме приложения.
 - Локальное избранное и сохранение позиции просмотра через SharedPreferences.
 - Material 3, тёмная тема, Android 9+ (API 28+).
 - GitHub Actions workflow для тестов парсера и сборки **debug APK**.
@@ -108,7 +108,9 @@ app/src/main/java/dev/animeflow/
 │   ├── AnimeFlowTheme.kt
 │   └── App.kt
 ├── player/
-│   └── PlayerPage.kt
+│   ├── PlayerPage.kt
+│   ├── PlayerChrome.kt
+│   └── PlayerEpisodes.kt
 └── update/
     ├── UpdateRepository.kt
     └── UpdatePromptHost.kt
