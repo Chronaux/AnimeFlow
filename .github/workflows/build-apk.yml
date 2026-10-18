@@ -33,11 +33,18 @@ jobs:
         with:
           gradle-version: '8.13'
       - name: Test parser and build debug APK
-        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
       - uses: actions/upload-artifact@v4
         with:
           name: AnimeFlow-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Upload instrumented UI tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnimeFlow-ui-tests-apk
+          path: app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           if-no-files-found: error
 
       - name: Upload test reports
@@ -58,6 +65,10 @@ jobs:
         with:
           name: AnimeFlow-debug-apk
           path: apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: AnimeFlow-ui-tests-apk
+          path: ui-tests
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -100,6 +111,12 @@ jobs:
             adb pull /sdcard/catalog.png smoke/catalog.png
             adb logcat -d -b crash > smoke/crash.txt
             test ! -s smoke/crash.txt
+            adb install -r ui-tests/app-debug-androidTest.apk
+            adb shell am instrument -w -r dev.animeflow.test/androidx.test.runner.AndroidJUnitRunner > smoke/player-tests.txt
+            cat smoke/player-tests.txt
+            adb pull /sdcard/Android/data/dev.animeflow/files/player-ui smoke/player-ui
+            grep -E 'OK \([0-9]+ tests?\)' smoke/player-tests.txt
+            if grep -E 'FAILURES|INSTRUMENTATION_FAILED|Process crashed' smoke/player-tests.txt; then exit 1; fi
       - name: Upload native UI screenshots
         if: always()
         uses: actions/upload-artifact@v4
