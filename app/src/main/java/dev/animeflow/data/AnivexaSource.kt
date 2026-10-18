@@ -1,9 +1,7 @@
 package dev.animeflow.data
 
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -22,38 +20,48 @@ internal class AnivexaSource {
     // Focus on direct-stream providers observed to return usable video.
     // Do not probe embed-only/no-result providers on every details screen.
     private val providers = listOf(
-        "anineko", "anizone", "anikoto", "reanime", "mkissa", "anibd", "kaa"
+        "anineko", "anizone", "anikoto", "reanime", "mkissa", "anibd", "kaa",
+        "animedunya", "senshi"
     )
     private data class CacheEntry(val expiresAt: Long, val value: JSONObject)
-    private val episodesCache = ConcurrentHashMap<Int, CacheEntry>()
-    private val indexMutex = Mutex()
+    private val episodesCache = ConcurrentHashMap<String, CacheEntry>()
+    private val indexMutex = Array(32) { Mutex() }
 
-    private suspend fun index(anilistId: Int): JSONObject {
+    fun invalidate(id: Int) { episodesCache.keys.removeAll { it.startsWith("$id:") } }
+
+    private suspend fun index(anilistId: Int, provider: String): JSONObject {
+        val key = "$anilistId:$provider"
         require(anilistId > 0) { "Некорректный AniList ID" }
-        episodesCache[anilistId]?.takeIf { it.expiresAt > System.currentTimeMillis() }
+        episodesCache[key]?.takeIf { it.expiresAt > System.currentTimeMillis() }
             ?.let { return it.value }
-        // Multiple parallel checks must share one AniList-ID lookup.
-        return indexMutex.withLock {
-            episodesCache[anilistId]?.takeIf {
+        // Deduplicate a provider lookup; unrelated providers may complete independently.
+        return indexMutex[(key.hashCode() and Int.MAX_VALUE) % indexMutex.size].withLock {
+            episodesCache[key]?.takeIf {
                 it.expiresAt > System.currentTimeMillis()
             }?.let { return@withLock it.value }
             val response = Http.jsonGet(
-                "$base/episodes/${providers.joinToString("/")}/$anilistId?map=false"
+                "$base/episodes/$provider/$anilistId?map=false"
             )
-            episodesCache[anilistId] =
+            if (episodesCache.size >= 128) episodesCache.clear()
+            episodesCache[key] =
                 CacheEntry(System.currentTimeMillis() + 5 * 60_000, response)
             response
         }
     }
 
-    suspend fun discover(anime: Anime): List<KaaShow> {
-        val response = index(anime.id)
-        return providers.mapNotNull { provider ->
-            val group = response.optJSONObject(provider) ?: return@mapNotNull null
-            if ((group.optJSONObject("episodes")?.optJSONArray("sub")?.length() ?: 0) == 0) {
-                return@mapNotNull null
+    suspend fun discoverProgressively(anime: Anime, onFound: suspend (KaaShow) -> Unit) = supervisorScope {
+        providers.forEach { provider ->
+            launch {
+                try {
+                    val rows = withTimeoutOrNull(6500) {
+                        index(anime.id, provider).optJSONObject(provider)
+                            ?.optJSONObject("episodes")?.optJSONArray("sub")
+                    }
+                    if (rows != null && rows.length() > 0)
+                        onFound(KaaShow(anime.id.toString(), anime.title, "", anime.year, 100, "anivexa:$provider"))
+                } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (_: Exception) { }
             }
-            KaaShow(anime.id.toString(), anime.title, "", anime.year, 100, "anivexa:$provider")
         }
     }
 
@@ -61,7 +69,7 @@ internal class AnivexaSource {
         val id = show.slug.toIntOrNull()?.takeIf { it > 0 } ?: return emptyList()
         val provider = show.provider.removePrefix("anivexa:")
         if (provider !in providers) return emptyList()
-        val rows = index(id).optJSONObject(provider)
+        val rows = index(id, provider).optJSONObject(provider)
             ?.optJSONObject("episodes")?.optJSONArray("sub") ?: return emptyList()
         return (0 until rows.length()).mapNotNull { i ->
             val item = rows.optJSONObject(i) ?: return@mapNotNull null
@@ -72,35 +80,13 @@ internal class AnivexaSource {
         }.distinctBy { it.number }.sortedBy { it.number }
     }
 
-    suspend fun availableStreams(anilistId: Int, episodeNumber: Int, exclude: String? = null): List<StreamInfo> =
-        supervisorScope {
-            val options = discoverById(anilistId).filter { it.provider != exclude }
-            val permits = kotlinx.coroutines.sync.Semaphore(5)
-            options.map { show ->
-                async {
-                    permits.withPermit {
-                        try {
-                            withTimeoutOrNull(6000) {
-                                val episode = episodes(show).firstOrNull { it.number == episodeNumber }
-                                if (episode == null) emptyList() else streams(show, episode)
-                            } ?: emptyList()
-                        } catch (cancel: kotlinx.coroutines.CancellationException) {
-                            throw cancel
-                        } catch (_: Exception) {
-                            emptyList()
-                        }
-                    }
-                }
-            }.awaitAll().flatten().distinctBy { it.url }
-        }
-
-    private suspend fun discoverById(id: Int): List<KaaShow> {
-        val response = index(id)
-        return providers.mapNotNull { name ->
-            val count = response.optJSONObject(name)?.optJSONObject("episodes")
-                ?.optJSONArray("sub")?.length() ?: 0
-            if (count > 0) KaaShow(id.toString(), name, "", null, 100, "anivexa:$name")
-            else null
+    suspend fun availableStreams(
+        anime: Anime, episodeNumber: Int, exclude: String? = null,
+        onStreams: suspend (List<StreamInfo>) -> Unit
+    ) = discoverProgressively(anime) { show ->
+        if (show.provider != exclude) {
+            val episode = episodes(show).firstOrNull { it.number == episodeNumber }
+            if (episode != null) onStreams(streams(show, episode))
         }
     }
 
@@ -114,7 +100,8 @@ internal class AnivexaSource {
     /** A provider may list episodes but expose only embed URLs, not usable HLS. */
     internal fun parseStreamResponse(provider: String, response: JSONObject): List<StreamInfo> {
         val streams = response.optJSONArray("streams") ?: JSONArray()
-        val rootSubtitles = parseSubtitles(response.optJSONArray("subtitles"))
+        val rootSubtitles = parseSubtitles(response.optJSONArray("subtitles")) +
+            parseSubtitles(response.optJSONArray("tracks"))
         val playable = (0 until streams.length()).mapNotNull { i ->
             val item = streams.optJSONObject(i) ?: return@mapNotNull null
             val url = item.optString("url")
@@ -131,7 +118,8 @@ internal class AnivexaSource {
             } catch (_: Exception) {
                 base
             }
-            val inner = parseSubtitles(item.optJSONArray("subtitles"))
+            val inner = parseSubtitles(item.optJSONArray("subtitles")) +
+                parseSubtitles(item.optJSONArray("tracks"))
             StreamInfo(
                 url = url,
                 referer = referer,
@@ -140,7 +128,7 @@ internal class AnivexaSource {
                 subtitles = (inner + rootSubtitles).distinctBy { it.url },
                 format = format
             )
-        }.distinctBy { it.url }
+        }
         if (playable.isEmpty()) {
             val embedOnly = (0 until streams.length()).any {
                 streams.optJSONObject(it)?.optString("type")?.equals("embed", true) == true
@@ -150,7 +138,7 @@ internal class AnivexaSource {
                 else "${name(provider)} не предоставил совместимый видеопоток."
             )
         }
-        return playable
+        return StreamRanking.rank(playable)
     }
 
     private fun parseSubtitles(rows: JSONArray?): List<SubtitleTrack> {
@@ -160,7 +148,8 @@ internal class AnivexaSource {
             val url = listOf("url", "file", "src").firstNotNullOfOrNull {
                 item.optString(it).takeIf(::safeHttps)
             } ?: return@mapNotNull null
-            val label = item.optString("label").ifBlank { "Субтитры" }
+            if (item.optString("kind") in listOf("thumbnails", "chapters")) return@mapNotNull null
+            val label = item.optString("label").ifBlank { item.optString("language").ifBlank { "Субтитры" } }
             val language = item.optString("srclang").ifBlank {
                 item.optString("lang").ifBlank {
                     item.optString("language").ifBlank {
@@ -169,7 +158,8 @@ internal class AnivexaSource {
                     }
                 }
             }
-            SubtitleTrack(language, label, url)
+            SubtitleTrack(normalizeSubtitleLanguage(language, label), label, url,
+                subtitleMimeType(url, item.optString("type")))
         }
     }
 
@@ -194,7 +184,8 @@ internal class AnivexaSource {
             "animedunya" to "AnimeDunya", "senshi" to "Senshi",
             "2dhive" to "2DHive", "animenosub" to "AnimeNoSub",
             "anikoto" to "Anikoto", "animegg" to "AnimeGG",
-            "kaa" to "KAA"
+            "dunya" to "AnimeDunya", "kaa" to "KAA"
         )[provider] ?: provider
     }
 }
+

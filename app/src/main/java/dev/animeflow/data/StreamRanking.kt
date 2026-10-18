@@ -21,7 +21,11 @@ internal object StreamRanking {
     }
 
     fun rank(streams: List<StreamInfo>): List<StreamInfo> =
-        streams.distinctBy { it.url }.sortedWith(
+        streams.groupBy { it.url }.values.map { variants ->
+            val preferred = variants.sortedWith(compareByDescending<StreamInfo> { it.latencyMs != null }
+                .thenByDescending(::hasEnglish).thenByDescending { it.subtitles.size }).first()
+            preferred.copy(subtitles = variants.flatMap { it.subtitles }.distinctBy { it.url })
+        }.sortedWith(
             compareByDescending<StreamInfo> { it.latencyMs != null }
                 .thenByDescending(::hasEnglish)
                 .thenBy { it.latencyMs ?: Long.MAX_VALUE }
@@ -33,12 +37,18 @@ internal object StreamRanking {
     private data class Probe(val latency: Long?, val expiresAt: Long)
     private val cache = ConcurrentHashMap<String, Probe>()
 
-    suspend fun probeAndRank(streams: List<StreamInfo>): List<StreamInfo> = supervisorScope {
-        val permits = Semaphore(6)
-        val measured = streams.distinctBy { it.url }.take(12).map { candidate ->
+    private val permits = Semaphore(6)
+    fun invalidate() { cache.clear() }
+
+    suspend fun probeAndRank(
+        streams: List<StreamInfo>,
+        measure: suspend (StreamInfo) -> Long? = { Http.hlsManifestLatency(it) },
+        onVerified: (StreamInfo) -> Unit = {}
+    ): List<StreamInfo> = supervisorScope {
+        val measured = rank(streams).take(12).map { candidate ->
             async {
                 permits.withPermit {
-                    val key = "${candidate.format}|${candidate.url}|${candidate.referer}"
+                    val key = "${candidate.format}|${candidate.url}|${candidate.referer}|${candidate.origin}"
                     val now = System.currentTimeMillis()
                     val cached = cache[key]?.takeIf { it.expiresAt > now }
                     val latency = when {
@@ -47,7 +57,7 @@ internal object StreamRanking {
                         else -> {
                             val responseTime = try {
                                 withTimeoutOrNull(4000) {
-                                    Http.hlsManifestLatency(candidate)
+                                    measure(candidate)
                                 }
                             } catch (cancel: CancellationException) {
                                 throw cancel
@@ -65,10 +75,13 @@ internal object StreamRanking {
                             responseTime
                         }
                     }
-                    candidate.copy(latencyMs = latency)
+                    candidate.copy(latencyMs = latency).also {
+                        if (latency != null) onVerified(it)
+                    }
                 }
             }
         }.awaitAll()
         verified(measured)
     }
 }
+

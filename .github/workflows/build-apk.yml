@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -35,3 +39,71 @@ jobs:
           name: AnimeFlow-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnimeFlow-test-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+
+  smoke:
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AnimeFlow-debug-apk
+          path: apk
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Launch app and capture phone UI
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            mkdir -p smoke
+            adb install -r apk/app-debug.apk
+            adb shell settings put system screen_off_timeout 1800000
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
+            adb shell am force-stop com.android.launcher3
+            adb logcat -c -b crash
+            adb shell am start -W -n dev.animeflow/.MainActivity
+            sleep 12
+            adb shell pidof dev.animeflow
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
+            adb shell uiautomator dump /sdcard/home.xml
+            adb pull /sdcard/home.xml smoke/home.xml
+            adb shell dumpsys activity activities > smoke/activity.txt
+            grep -E 'mResumedActivity|topResumedActivity' smoke/activity.txt | grep dev.animeflow
+            if grep -Ei "isn.t responding|не отвечает|Application Error" smoke/home.xml; then exit 1; fi
+            adb shell screencap -p /sdcard/home.png
+            adb pull /sdcard/home.png smoke/home.png
+            adb shell input swipe 540 1650 540 700 350
+            sleep 2
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell uiautomator dump /sdcard/catalog.xml
+            adb pull /sdcard/catalog.xml smoke/catalog.xml
+            if grep -Ei "isn.t responding|не отвечает|Application Error" smoke/catalog.xml; then exit 1; fi
+            adb shell screencap -p /sdcard/catalog.png
+            adb pull /sdcard/catalog.png smoke/catalog.png
+            adb logcat -d -b crash > smoke/crash.txt
+            test ! -s smoke/crash.txt
+      - name: Upload native UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnimeFlow-native-smoke
+          path: smoke/
+          if-no-files-found: warn

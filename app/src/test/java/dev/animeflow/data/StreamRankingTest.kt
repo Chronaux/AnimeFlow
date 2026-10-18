@@ -13,6 +13,16 @@ class StreamRankingTest {
         )
 
     @Test
+    fun duplicateVideoUrlsKeepLaterSubtitleMetadata() {
+        val bare = stream("same", 20)
+        val complete = stream("same", 80, true)
+        val merged = StreamRanking.rank(listOf(bare, complete))
+        assertEquals(1, merged.size)
+        assertTrue(StreamRanking.hasEnglish(merged.single()))
+        assertEquals("en", merged.single().subtitles.single().language)
+    }
+
+    @Test
     fun choosesReachableEnglishBeforeFasterWithoutSoftSubs() {
         val ranked = StreamRanking.rank(listOf(
             stream("fast-no-subs", 20), stream("english-slow", 180, true),
@@ -54,3 +64,4 @@ class StreamRankingTest {
         assertEquals(listOf("working-cdn"), displayed.map { it.server })
     }
 }
+
