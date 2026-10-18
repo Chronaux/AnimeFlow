@@ -4,6 +4,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.focus.FocusRequester
@@ -92,12 +97,12 @@ fun AnimeFlowApp() {
             Page.Home -> savedPages.SaveableStateProvider("home") {
                 HomePage(Modifier.padding(padding), repo,
                     onOpen = { detailOrigin = Page.Home; page = Page.Detail(it) },
-                    onCheckUpdates = { updateCheckRequest++ }, onSearch = { page = Page.Search })
+                    onCheckUpdates = { updateCheckRequest++ })
             }
             Page.Search -> savedPages.SaveableStateProvider("search") {
                 HomePage(Modifier.padding(padding), repo,
                     onOpen = { detailOrigin = Page.Search; page = Page.Detail(it) },
-                    onCheckUpdates = { updateCheckRequest++ }, onSearch = {}, searchMode = true,
+                    onCheckUpdates = { updateCheckRequest++ }, searchMode = true,
                     onBack = { page = Page.Home })
             }
             Page.Favorites -> FavoritesPage(Modifier.padding(padding), repo, store,
@@ -113,7 +118,7 @@ fun AnimeFlowApp() {
 }
 
 @Composable
-private fun Brand(onCheckUpdates: () -> Unit, onSearch: () -> Unit) {
+private fun Brand(onCheckUpdates: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(width = 32.dp, height = 24.dp).clip(RoundedCornerShape(8.dp)).background(Accent),
@@ -123,17 +128,21 @@ private fun Brand(onCheckUpdates: () -> Unit, onSearch: () -> Unit) {
         Spacer(Modifier.width(8.dp))
         Text("AnimeFlow", fontWeight = FontWeight.Bold, fontSize = 22.sp, letterSpacing = (-.7).sp)
         Spacer(Modifier.weight(1f))
-        IconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Искать аниме") }
         IconButton(onClick = onCheckUpdates) { Icon(Icons.Default.SystemUpdate, "Проверить обновления", tint = Muted) }
     }
 }
 
 @Composable
 private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime) -> Unit,
-    onCheckUpdates: () -> Unit, onSearch: () -> Unit, searchMode: Boolean = false, onBack: () -> Unit = {}) {
+    onCheckUpdates: () -> Unit, searchMode: Boolean = false, onBack: () -> Unit = {}) {
     var query by rememberSaveable { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf("Тренды") }
-    var anime by remember { mutableStateOf(repo.memoryDiscover(query, sort == "Популярное")) }
+    var anime by remember(query, sort, searchMode) { mutableStateOf(repo.memoryDiscover(query, sort == "Популярное")) }
+    var nextPage by remember(query, sort, searchMode) { mutableIntStateOf(1) }
+    var canLoadMore by remember(query, sort, searchMode) { mutableStateOf(false) }
+    var loadingMore by remember(query, sort, searchMode) { mutableStateOf(false) }
+    var moreError by remember(query, sort, searchMode) { mutableStateOf(false) }
+    val gridState = rememberLazyGridState()
     var pending by remember { mutableStateOf(!searchMode) }
     var error by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -142,23 +151,40 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime
     val requester = remember { FocusRequester() }
     val open: (Anime) -> Unit = { focus.clearFocus(); onOpen(it) }
     LaunchedEffect(searchMode) { if (searchMode) requester.requestFocus() }
+    LaunchedEffect(query, sort) { gridState.scrollToItem(0) }
     LaunchedEffect(query, sort, refresh) {
         error = null
         val force = refresh != appliedRefresh
         appliedRefresh = refresh
+        canLoadMore = false
+        moreError = false
         if (searchMode && query.isBlank()) { anime = emptyList(); pending = false; return@LaunchedEffect }
         pending = true
         anime = repo.memoryDiscover(query, sort == "Популярное")
         if (query.isNotBlank()) delay(300)
         if (anime.isEmpty()) anime = repo.cachedDiscover(query, sort == "Популярное")
-        try { anime = repo.discover(query.trim(), popular = sort == "Популярное", forceRefresh = force) }
+        try {
+            anime = repo.discover(query.trim(), popular = sort == "Популярное", forceRefresh = force)
+            canLoadMore = repo.hasNextPage(query, sort == "Популярное", 1)
+        }
         catch (cancel: CancellationException) { throw cancel }
         catch (e: Exception) { error = if (anime.isEmpty()) "Каталог недоступен: ${e.message}"
             else "Сохранённый каталог · обновление недоступно" }
         finally { pending = false }
     }
+    LaunchedEffect(nextPage, query, sort) {
+        if (nextPage <= 1) return@LaunchedEffect
+        loadingMore = true; moreError = false
+        try {
+            val more = repo.discover(query.trim(), popular = sort == "Популярное", page = nextPage)
+            anime = (anime + more).distinctBy { it.id }
+            canLoadMore = more.isNotEmpty() && repo.hasNextPage(query, sort == "Популярное", nextPage)
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { moreError = true; canLoadMore = false }
+        finally { loadingMore = false }
+    }
     Column(modifier.fillMaxSize()) {
-        if (!searchMode) Brand(onCheckUpdates, onSearch)
+        if (!searchMode) Brand(onCheckUpdates)
         else Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
             OutlinedTextField(query, onValueChange = { query = it }, singleLine = true,
@@ -181,19 +207,34 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime
             }
         }
         if (pending && anime.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Accent, trackColor = SurfaceTwo)
-        LazyColumn(Modifier.weight(1f).imePadding(), state = rememberLazyListState(),
-            contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            if (error != null) item { RetrySection(error!!) { refresh++ } }
-            if (pending && anime.isEmpty()) item { CatalogSkeleton() }
-            if (searchMode && query.isBlank()) item {
+        LazyVerticalGrid(columns = GridCells.Fixed(2), modifier = Modifier.weight(1f).imePadding(),
+            state = gridState, contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (error != null) item(span = { GridItemSpan(maxLineSpan) }) { RetrySection(error!!) { refresh++ } }
+            if (pending && anime.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { CatalogSkeleton() }
+            if (searchMode && query.isBlank()) item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Default.Search, null, tint = Muted, modifier = Modifier.size(44.dp))
                     Spacer(Modifier.height(16.dp)); Text("Что хотите посмотреть?", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Text("Введите название на английском или ромадзи", color = Muted, fontSize = 13.sp)
                 }
             }
-            if (!pending && error == null && anime.isEmpty() && query.isNotBlank()) item { ErrorSection("Ничего не найдено") }
-            items(anime, key = { it.id }) { item -> AnimeFeedCard(item, onClick = { open(item) }) }
+            if (!pending && error == null && anime.isEmpty() && query.isNotBlank())
+                item(span = { GridItemSpan(maxLineSpan) }) { ErrorSection("Ничего не найдено") }
+            if (!searchMode && anime.isNotEmpty()) item(key = "featured", span = { GridItemSpan(maxLineSpan) }) {
+                AnimeFeedCard(anime.first(), onClick = { open(anime.first()) })
+            }
+            gridItems(if (searchMode) anime else anime.drop(1), key = { it.id }) { entry ->
+                AnimeCompactCard(entry, onClick = { open(entry) })
+            }
+            if (loadingMore) item(span = { GridItemSpan(maxLineSpan) }) { LoadingSection("Загружаем ещё…") }
+            if (moreError) item(span = { GridItemSpan(maxLineSpan) }) {
+                RetrySection("Не удалось загрузить следующую страницу") { moreError = false; canLoadMore = true }
+            }
+            if (!pending && !loadingMore && canLoadMore && anime.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                LaunchedEffect(query, sort, nextPage) { canLoadMore = false; nextPage++ }
+                LoadingSection("Следующая страница…")
+            }
         }
     }
 }
@@ -222,6 +263,26 @@ internal fun AnimeFeedCard(anime: Anime, onClick: () -> Unit, modifier: Modifier
                 Text(facts.joinToString(" · "), color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+    }
+}
+
+@Composable
+private fun AnimeCompactCard(anime: Anime, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(onClickLabel = "Открыть ${anime.title}", onClick = onClick)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp))
+            .background(SurfaceOne)) {
+            AsyncImage(model = anime.cover.ifBlank { anime.banner }, contentDescription = null,
+                contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            if (anime.episodes != null) Text("${anime.episodes} сер.", color = Color.White, fontSize = 10.sp,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                    .background(Color.Black.copy(alpha = .8f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 3.dp))
+        }
+        Text(anime.title, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,
+            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+        Text(listOfNotNull(anime.year?.toString(),
+            anime.rating?.let { "★ ${"%.1f".format(it / 10.0)}" }).joinToString(" · "),
+            color = Muted, fontSize = 11.sp, maxLines = 1)
     }
 }
 
@@ -342,11 +403,15 @@ private fun DetailPage(modifier: Modifier, anime: Anime, repo: AniListRepository
         }
         item {
             Column(Modifier.padding(16.dp)) {
-                Text(anime.title, fontSize = 22.sp, fontWeight = FontWeight.Bold, lineHeight = 28.sp)
+                Text(details.title, fontSize = 22.sp, fontWeight = FontWeight.Bold, lineHeight = 28.sp)
                 if (anime.romajiTitle.isNotBlank() && anime.romajiTitle != anime.title)
                     Text(anime.romajiTitle, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val facts = listOfNotNull(anime.year?.toString(), anime.rating?.let { "★ ${"%.1f".format(it / 10.0)}" }, anime.episodes?.let { "$it сер." })
+                val facts = listOfNotNull(details.year?.toString(), details.rating?.let { "★ ${"%.1f".format(it / 10.0)}" }, details.episodes?.let { "$it сер." }, details.durationMinutes?.let { "$it мин." })
                 Text(facts.joinToString(" · "), color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+                val moreFacts = listOfNotNull(statusLabel(details.status), details.studios.firstOrNull(),
+                    details.format.takeIf { it.isNotBlank() })
+                if (moreFacts.isNotEmpty()) Text(moreFacts.joinToString(" · "), color = Muted,
+                    fontSize = 12.sp, modifier = Modifier.padding(bottom = 10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(onClick = { resumeEpisode?.let(play) }, enabled = selected != null && resumeEpisode != null,
                         modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp),
@@ -478,6 +543,15 @@ private fun LoadingSection(label: String) {
 @Composable
 private fun ErrorSection(message: String) {
     Text(message, modifier = Modifier.fillMaxWidth().padding(23.dp), color = Muted, fontSize = 13.sp)
+}
+
+private fun statusLabel(status: String): String? = when (status) {
+    "RELEASING" -> "Выходит"
+    "FINISHED" -> "Завершено"
+    "NOT_YET_RELEASED" -> "Ожидается"
+    "HIATUS" -> "Приостановлено"
+    "CANCELLED" -> "Отменено"
+    else -> null
 }
 
 private val genreTranslations = mapOf(

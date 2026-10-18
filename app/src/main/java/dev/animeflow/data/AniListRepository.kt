@@ -18,14 +18,15 @@ private val ANILIST_CARD_FIELDS = """
 private val ANILIST_MEDIA_FIELDS = """
     id idMal title { english romaji } description(asHtml: false)
     coverImage { extraLarge large } bannerImage
-    seasonYear averageScore episodes genres
+    seasonYear averageScore episodes genres status format duration studios(isMain: true) { nodes { name } }
 """.trimIndent()
 
 /**
  * GraphQL rejects unused variable declarations with HTTP 400.
  * Homepage queries must NOT declare $search; only search queries declare and send it.
  */
-internal fun buildAniListDiscoverPayload(search: String, popular: Boolean): JSONObject {
+internal fun buildAniListDiscoverPayload(search: String, popular: Boolean, page: Int = 1): JSONObject {
+    require(page in 1..500) { "Invalid page" }
     val term = search.trim()
     val searching = term.isNotEmpty()
     val operation = if (searching) "query (\$search: String)" else "query"
@@ -33,7 +34,8 @@ internal fun buildAniListDiscoverPayload(search: String, popular: Boolean): JSON
     val searchArgument = if (searching) "search: \$search, " else ""
     val query = """
         $operation {
-          Page(page: 1, perPage: 24) {
+          Page(page: $page, perPage: 24) {
+            pageInfo { hasNextPage }
             media(type: ANIME, isAdult: false, ${searchArgument}sort: $sorting) {
               $ANILIST_CARD_FIELDS
             }
@@ -57,10 +59,14 @@ class AniListRepository(
     private val discoverLocks = Array(32) { Mutex() }
     private val detailLocks = Array(32) { Mutex() }
     private val cardCache = ConcurrentHashMap<Int, Pair<Long, Anime>>()
-    private fun key(search: String, popular: Boolean) = "${search.trim().lowercase(Locale.ROOT)}:${search.isBlank() && popular}"
+    private val morePages = ConcurrentHashMap<String, Boolean>()
+    private fun key(search: String, popular: Boolean, page: Int = 1) =
+        "${search.trim().lowercase(Locale.ROOT)}:${search.isBlank() && popular}:$page"
+    fun hasNextPage(search: String, popular: Boolean, page: Int): Boolean = morePages[key(search, popular, page)] == true
     private fun diskFile(popular: Boolean) = cacheDir?.resolve("anilist-${if (popular) "popular" else "trending"}.json")
 
-    fun memoryDiscover(search: String, popular: Boolean): List<Anime> = discoverCache[key(search, popular)]?.items.orEmpty()
+    fun memoryDiscover(search: String, popular: Boolean, page: Int = 1): List<Anime> =
+        discoverCache[key(search, popular, page)]?.items.orEmpty()
 
     /** A previous catalog appears before the network request, including offline starts. */
     suspend fun cachedDiscover(search: String, popular: Boolean): List<Anime> {
@@ -80,17 +86,19 @@ class AniListRepository(
         }
     }
 
-    suspend fun discover(search: String = "", popular: Boolean = false, forceRefresh: Boolean = false): List<Anime> {
-        val key = key(search, popular)
+    suspend fun discover(search: String = "", popular: Boolean = false, forceRefresh: Boolean = false, page: Int = 1): List<Anime> {
+        val key = key(search, popular, page)
         return discoverLocks[(key.hashCode() and Int.MAX_VALUE) % discoverLocks.size].withLock {
         if (!forceRefresh) discoverCache[key]?.takeIf { it.until > System.currentTimeMillis() }?.let { return@withLock it.items }
-        val response = request(buildAniListDiscoverPayload(search, popular))
+        val response = request(buildAniListDiscoverPayload(search, popular, page))
         failOnGraphqlErrors(response)
-        val media = response.getJSONObject("data").getJSONObject("Page").getJSONArray("media")
+        val pageData = response.getJSONObject("data").getJSONObject("Page")
+        val media = pageData.getJSONArray("media")
         val items = (0 until media.length()).mapNotNull { media.optJSONObject(it)?.asAnime() }
         if (discoverCache.size >= 48) discoverCache.clear()
         discoverCache[key] = Cache(System.currentTimeMillis() + 90_000, items)
-        if (search.isBlank()) withContext(Dispatchers.IO) {
+        morePages[key] = pageData.optJSONObject("pageInfo")?.optBoolean("hasNextPage") ?: (items.size == 24)
+        if (page == 1 && search.isBlank()) withContext(Dispatchers.IO) {
             runCatching {
                 diskFile(popular)?.let { file ->
                     file.parentFile?.mkdirs()
@@ -163,7 +171,13 @@ class AniListRepository(
             year = optInt("seasonYear").takeIf { it > 1900 },
             rating = optInt("averageScore").takeIf { it > 0 },
             episodes = optInt("episodes").takeIf { it > 0 },
-            genres = (0 until genresJson.length()).mapNotNull { genresJson.optString(it).takeIf(String::isNotBlank) }
+            genres = (0 until genresJson.length()).mapNotNull { genresJson.optString(it).takeIf(String::isNotBlank) },
+            status = optString("status").takeUnless { it == "null" }.orEmpty(),
+            format = optString("format").takeUnless { it == "null" }.orEmpty(),
+            durationMinutes = optInt("duration").takeIf { it > 0 },
+            studios = optJSONObject("studios")?.optJSONArray("nodes")?.let { nodes ->
+                (0 until nodes.length()).mapNotNull { nodes.optJSONObject(it)?.optString("name")?.takeIf(String::isNotBlank) }
+            }.orEmpty()
         )
     }
 }

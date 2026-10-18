@@ -12,12 +12,16 @@ data class Anime(
     val rating: Int?,
     val episodes: Int?,
     val genres: List<String>,
-    val malId: Int? = null
+    val malId: Int? = null,
+    val status: String = "",
+    val format: String = "",
+    val durationMinutes: Int? = null,
+    val studios: List<String> = emptyList()
 )
 
 data class KaaShow(val slug: String, val title: String, val originalTitle: String, val year: Int?, val score: Int, val provider: String = "kaa", val latencyMs: Long? = null, val hasEnglishSubs: Boolean = false)
 
-data class Episode(val number: Int, val slug: String, val title: String, val durationMinutes: Int? = null, val thumbnail: String = "")
+data class Episode(val number: Int, val slug: String, val title: String, val durationMinutes: Int? = null, val thumbnail: String = "", val durationSeconds: Int? = null)
 
 data class SubtitleTrack(val language: String, val label: String, val url: String, val mimeType: String = "text/vtt")
 
