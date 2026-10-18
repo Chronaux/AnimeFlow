@@ -77,7 +77,7 @@ class PlayerUiTest {
         compose.onNodeWithTag("player-episode-search").performTextInput("17")
         compose.onNodeWithText("Серия 17", useUnmergedTree=true).performScrollTo().performClick()
         compose.runOnIdle { assertEquals(17,current.number) }
-        compose.onNodeWithText("Серия 17", useUnmergedTree=true).assertExists()
+        compose.onAllNodesWithText("Серия 17", useUnmergedTree=true).assertCountEquals(2)
         compose.onNodeWithTag("player-episode-search").assertIsNotFocused()
         screenshot("episode-search")
         compose.onNodeWithContentDescription("Во весь экран").performClick()
