@@ -63,6 +63,7 @@ class SourceDiscoveryManagerTest {
             withTimeout(4000) { thirdStarted.await() }
             assertEquals("anime-3", manager.observe(3).value.shows.single().slug)
             blocking.complete(Unit)
+            Unit
         } finally { manager.close() }
     }
 

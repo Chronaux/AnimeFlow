@@ -141,6 +141,8 @@ class KaaSource(private val persistentDir: File? = null) {
             searchCache.remove(animeId)?.data.orEmpty()
         val known = shows.map { it.provider to it.slug }.toSet()
         for ((provider, slug) in known) {
+            fileFor("episodes", "$provider:$slug")?.delete()
+            episodesCache.remove("$provider:$slug")
             val prefix = "$provider:$slug:"
             verifiedCache.keys.removeAll { it.startsWith(prefix) }
             extractionComplete.keys.removeAll { it.startsWith(prefix) }
