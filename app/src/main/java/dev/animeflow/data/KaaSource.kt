@@ -40,16 +40,22 @@ class KaaSource {
      * all-or-nothing blocking request.
      */
     fun invalidate(animeId: Int) {
-        searchCache.remove(animeId)
-        discoveryCache.remove(animeId)
-        verifiedCache.clear()
-        extractionComplete.clear()
-        episodesCache.clear()
-        pageCache.clear()
+        // Retry must not discard caches of unrelated titles/episodes.
+        val shows = discoveryCache.remove(animeId)?.data.orEmpty() +
+            searchCache.remove(animeId)?.data.orEmpty()
+        val known = shows.map { it.provider to it.slug }.toSet()
+        for ((provider, slug) in known) {
+            val prefix = "$provider:$slug:"
+            verifiedCache.keys.removeAll { it.startsWith(prefix) }
+            extractionComplete.keys.removeAll { it.startsWith(prefix) }
+            if (provider == "kaa") {
+                episodesCache.remove(slug)
+                pageCache.keys.removeAll { it.startsWith("$slug:") }
+            }
+        }
         alternate.invalidate(animeId)
         dunya.invalidate()
         anipm.invalidate(animeId)
-        StreamRanking.invalidate()
     }
 
     suspend fun discoverAvailable(anime: Anime, onFound: (KaaShow) -> Unit) = supervisorScope {
@@ -79,6 +85,20 @@ class KaaSource {
                                         onFound(first!!)
                                     }
                                 }
+                            }
+                        }
+                        // A later player may expose soft subtitles missed by the first one.
+                        first?.let { original ->
+                            val upgraded = cached(verifiedCache[streamKey(show, preview)])
+                                .orEmpty().let(StreamRanking::rank)
+                                .any(StreamRanking::hasEnglish)
+                            if (upgraded && !original.hasEnglishSubs) {
+                                val richer = original.copy(hasEnglishSubs = true)
+                                synchronized(verified) {
+                                    val index = verified.indexOfFirst { it.provider == show.provider && it.slug == show.slug }
+                                    if (index >= 0) verified[index] = richer
+                                }
+                                onFound(richer)
                             }
                         }
                         first

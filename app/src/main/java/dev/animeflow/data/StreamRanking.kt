@@ -23,15 +23,16 @@ internal object StreamRanking {
     }
 
     fun rank(streams: List<StreamInfo>): List<StreamInfo> =
-        streams.groupBy { it.url }.values.map { variants ->
-            val preferred = variants.sortedWith(compareByDescending<StreamInfo> { it.latencyMs != null }
-                .thenByDescending(::hasEnglish).thenByDescending { it.subtitles.size }).first()
+        streams.groupBy { "${it.format}|${it.url}|${it.referer}|${it.origin}" }.values.map { variants ->
+            val preferred = variants.sortedWith(compareByDescending<StreamInfo>(::hasEnglish)
+                .thenBy { it.hardSub }.thenByDescending { it.latencyMs != null }
+                .thenByDescending { it.subtitles.size }).first()
             preferred.copy(subtitles = variants.flatMap { it.subtitles }.distinctBy { it.url },
                 hardSub = variants.all { it.hardSub })
         }.sortedWith(
-            compareByDescending<StreamInfo> { it.latencyMs != null }
-                .thenByDescending(::hasEnglish)
+            compareByDescending<StreamInfo>(::hasEnglish)
                 .thenBy { it.hardSub }
+                .thenByDescending { it.latencyMs != null }
                 .thenBy { it.latencyMs ?: Long.MAX_VALUE }
         )
 

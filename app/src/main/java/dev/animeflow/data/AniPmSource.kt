@@ -140,7 +140,8 @@ internal class AniPmSource(
             if (!packages.optJSONObject(number.toString()).let { it?.optBoolean("sub") == true }) return@mapNotNull null
             Episode(number, number.toString(), row.optString("title").takeUnless { it == "null" }.orEmpty(),
                 row.optInt("runtimeSeconds").takeIf { it > 0 }?.div(60),
-                row.optString("thumbnail").takeIf(AnivexaSource::safeHttps).orEmpty())
+                row.optString("thumbnail").takeIf(AnivexaSource::safeHttps).orEmpty(),
+                row.optInt("runtimeSeconds").takeIf { it > 0 })
         }.distinctBy { it.number }.sortedBy { it.number }
     }
 
