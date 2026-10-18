@@ -45,6 +45,10 @@ import dev.animeflow.player.PlayerPage
 import dev.animeflow.player.EpisodeRow
 import dev.animeflow.update.UpdatePromptHost
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.*
+import android.content.Context
+import android.net.ConnectivityManager
 
 private sealed interface Page {
     data object Home : Page
@@ -58,7 +62,14 @@ private sealed interface Page {
 fun AnimeFlowApp() {
     val context = LocalContext.current
     val repo = remember { AniListRepository(context.filesDir) }
-    val kaa = remember { KaaSource() }
+    val kaa = remember { KaaSource(java.io.File(context.filesDir, "source-discovery")) }
+    val manager = remember {
+        SourceDiscoveryManager(kaa, isMetered = {
+            val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            connectivity?.isActiveNetworkMetered ?: true
+        })
+    }
+    DisposableEffect(manager) { onDispose { manager.close() } }
     val store = remember { WatchStore(context.applicationContext) }
     var page by remember { mutableStateOf<Page>(Page.Home) }
     var detailOrigin by remember { mutableStateOf<Page>(Page.Home) }
@@ -72,6 +83,9 @@ fun AnimeFlowApp() {
         }
     }
     BackHandler(page !is Page.Home, onBack = goBack)
+    LaunchedEffect(page) {
+        manager.setBrowsing(page == Page.Home || page == Page.Search || page == Page.Favorites)
+    }
 
     Scaffold(containerColor = PageBg,
         // Let the video occupy the whole window when system bars are hidden.
@@ -95,19 +109,19 @@ fun AnimeFlowApp() {
     ) { padding ->
         when (val current = page) {
             Page.Home -> savedPages.SaveableStateProvider("home") {
-                HomePage(Modifier.padding(padding), repo, store,
-                    onOpen = { detailOrigin = Page.Home; page = Page.Detail(it) },
+                HomePage(Modifier.padding(padding), repo, store, manager,
+                    onOpen = { manager.open(it); detailOrigin = Page.Home; page = Page.Detail(it) },
                     onCheckUpdates = { updateCheckRequest++ })
             }
             Page.Search -> savedPages.SaveableStateProvider("search") {
-                HomePage(Modifier.padding(padding), repo, store,
-                    onOpen = { detailOrigin = Page.Search; page = Page.Detail(it) },
+                HomePage(Modifier.padding(padding), repo, store, manager,
+                    onOpen = { manager.open(it); detailOrigin = Page.Search; page = Page.Detail(it) },
                     onCheckUpdates = { updateCheckRequest++ }, searchMode = true,
                     onBack = { page = Page.Home })
             }
-            Page.Favorites -> FavoritesPage(Modifier.padding(padding), repo, store,
-                onOpen = { detailOrigin = Page.Favorites; page = Page.Detail(it) })
-            is Page.Detail -> savedPages.SaveableStateProvider("detail-${current.anime.id}") { DetailPage(Modifier.padding(padding), current.anime, repo, kaa, store,
+            Page.Favorites -> FavoritesPage(Modifier.padding(padding), repo, store, manager,
+                onOpen = { manager.open(it); detailOrigin = Page.Favorites; page = Page.Detail(it) })
+            is Page.Detail -> savedPages.SaveableStateProvider("detail-${current.anime.id}") { DetailPage(Modifier.padding(padding), current.anime, repo, kaa, store, manager,
                 onBack = goBack, onPlay = { details, show, ep -> page = Page.Player(details, show, ep) }) }
             is Page.Player -> PlayerPage(Modifier.padding(padding), current.anime, current.show,
                 current.episode, kaa, store, onBack = goBack,
@@ -132,8 +146,10 @@ private fun Brand(onCheckUpdates: () -> Unit) {
     }
 }
 
+@OptIn(FlowPreview::class)
 @Composable
-private fun HomePage(modifier: Modifier, repo: AniListRepository, store: WatchStore, onOpen: (Anime) -> Unit,
+private fun HomePage(modifier: Modifier, repo: AniListRepository, store: WatchStore,
+    manager: SourceDiscoveryManager, onOpen: (Anime) -> Unit,
     onCheckUpdates: () -> Unit, searchMode: Boolean = false, onBack: () -> Unit = {}) {
     var query by rememberSaveable { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf("Тренды") }
@@ -197,6 +213,20 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, store: WatchSt
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { moreError = true; canLoadMore = false }
         finally { loadingMore = false }
+    }
+    // Prefetch only visible cards, the start of the list, and recent viewing history.
+    // SnapshotFlow reacts to scroll changes without starting a request for every item.
+    LaunchedEffect(anime, searchMode, gridState) {
+        if (anime.isNotEmpty()) {
+            snapshotFlow {
+                gridState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Int }
+            }.debounce(450).distinctUntilChanged().collect { visibleIds ->
+                val fromVisible = anime.filter { it.id in visibleIds }.take(3)
+                val recent = if (searchMode) emptyList() else store.recentIds().take(2)
+                    .mapNotNull(store::cachedAnime)
+                manager.prefetch((recent + fromVisible + anime.take(2)).distinctBy { it.id })
+            }
+        }
     }
     Column(modifier.fillMaxSize()) {
         if (!searchMode) Brand(onCheckUpdates)
@@ -372,7 +402,8 @@ private fun AnimeCompactCard(anime: Anime, onClick: () -> Unit) {
 }
 
 @Composable
-private fun FavoritesPage(modifier: Modifier, repo: AniListRepository, store: WatchStore, onOpen: (Anime) -> Unit) {
+private fun FavoritesPage(modifier: Modifier, repo: AniListRepository, store: WatchStore,
+    manager: SourceDiscoveryManager, onOpen: (Anime) -> Unit) {
     var tab by rememberSaveable { mutableStateOf("Избранное") }
     var anime by remember { mutableStateOf<List<Anime>>(emptyList()) }
     var pending by remember { mutableStateOf(true) }
@@ -386,6 +417,9 @@ private fun FavoritesPage(modifier: Modifier, repo: AniListRepository, store: Wa
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { if (anime.isEmpty()) error = "Не удалось загрузить библиотеку" }
         finally { pending = false }
+    }
+    LaunchedEffect(anime, tab) {
+        if (anime.isNotEmpty()) manager.prefetch(anime.take(3))
     }
     Column(modifier.fillMaxSize()) {
         Text("Библиотека", fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(16.dp))
@@ -411,14 +445,16 @@ private fun FavoritesPage(modifier: Modifier, repo: AniListRepository, store: Wa
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DetailPage(modifier: Modifier, anime: Anime, repo: AniListRepository, source: KaaSource, store: WatchStore,
-    onBack: () -> Unit, onPlay: (Anime, KaaShow, Episode) -> Unit) {
-    var candidates by remember(anime.id) { mutableStateOf<List<KaaShow>>(emptyList()) }
+    manager: SourceDiscoveryManager, onBack: () -> Unit, onPlay: (Anime, KaaShow, Episode) -> Unit) {
+    val discovery by remember(anime.id, manager) { manager.observe(anime.id) }.collectAsState()
+    val candidates = discovery.shows
+    val loadingShows = discovery.loading
+    val sourceError = discovery.error
     var selectedKey by rememberSaveable(anime.id) { mutableStateOf("") }
     var selected by remember(anime.id) { mutableStateOf<KaaShow?>(null) }
     var episodes by remember(anime.id) { mutableStateOf<List<Episode>>(emptyList()) }
-    var loadingShows by remember(anime.id) { mutableStateOf(true) }
     var loadingEpisodes by remember(anime.id) { mutableStateOf(false) }
-    var sourceError by remember(anime.id) { mutableStateOf<String?>(null) }
+    var episodeError by remember(anime.id) { mutableStateOf<String?>(null) }
     var favorite by remember(anime.id) { mutableStateOf(store.isFavorite(anime.id)) }
     var details by remember(anime.id) { mutableStateOf(anime) }
     var retry by remember(anime.id) { mutableIntStateOf(0) }
@@ -441,38 +477,21 @@ private fun DetailPage(modifier: Modifier, anime: Anime, repo: AniListRepository
     }
 
     LaunchedEffect(anime.id, retry) {
-        loadingShows = true
-        sourceError = null
-        candidates = emptyList()
-        selected = null
-        try {
-            source.discoverAvailable(anime) { verified ->
-                candidates = (candidates.filterNot { it.provider == verified.provider && it.slug == verified.slug } + verified)
-                    .distinctBy { it.provider + ":" + it.slug }
-                    .sortedWith(compareByDescending<KaaShow> { it.hasEnglishSubs }
-                        .thenBy { it.latencyMs ?: Long.MAX_VALUE })
-                if (selected?.provider == verified.provider && selected?.slug == verified.slug)
-                    selected = verified
-                // Keep the viewer's selection stable as more sources arrive.
-                if (selected == null && (selectedKey.isEmpty() || selectedKey == verified.provider + ":" + verified.slug)) {
-                    selected = verified; selectedKey = verified.provider + ":" + verified.slug
-                }
-            }
-            if (selected == null) candidates.firstOrNull()?.let {
-                selected = it; selectedKey = it.provider + ":" + it.slug
-            }
-        } catch (cancel: kotlinx.coroutines.CancellationException) {
-            throw cancel
-        } catch (_: Exception) {
-            sourceError = "Не удалось проверить видеосерверы. Попробуйте позднее."
-        } finally { loadingShows = false }
+        if (retry == 0) manager.open(anime) else manager.retry(anime)
+    }
+    LaunchedEffect(candidates, selectedKey) {
+        // Keep the user's selection while newly verified options arrive.
+        selected = candidates.firstOrNull { it.provider + ":" + it.slug == selectedKey }
+            ?: candidates.firstOrNull()
+        if (selected != null && selectedKey.isEmpty())
+            selectedKey = selected!!.provider + ":" + selected!!.slug
     }
     LaunchedEffect(selected?.provider, selected?.slug, retry) {
         val s = selected ?: return@LaunchedEffect
-        loadingEpisodes = true; sourceError = null; episodes = emptyList()
+        loadingEpisodes = true; episodeError = null; episodes = emptyList()
         try { episodes = source.episodes(s) }
         catch (cancel: CancellationException) { throw cancel }
-        catch (e: Exception) { sourceError = "Ошибка загрузки серий: ${e.message}" }
+        catch (e: Exception) { episodeError = "Ошибка загрузки серий: ${e.message}" }
         finally { loadingEpisodes = false }
     }
     val resumeEpisode = episodes.firstOrNull { it.number == store.episode(anime.id) && store.position(anime.id, it.number) > 0 }
@@ -548,11 +567,11 @@ private fun DetailPage(modifier: Modifier, anime: Anime, repo: AniListRepository
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).height(2.dp), color = Accent, trackColor = SurfaceTwo)
         }
         if (!loadingShows && candidates.isEmpty()) item {
-            RetrySection(sourceError ?: "Сейчас нет подтверждённых видеопотоков для этого аниме.") { source.invalidate(anime.id); retry++ }
+            RetrySection(sourceError ?: "Сейчас нет подтверждённых видеопотоков для этого аниме.") { retry++ }
         }
         if (loadingEpisodes) item { LoadingSection("Получаем серии…") }
         if (!loadingEpisodes && selected != null && episodes.isEmpty()) item {
-            RetrySection(sourceError ?: "Серии не найдены") { source.invalidate(anime.id); retry++ }
+            RetrySection(episodeError ?: "Серии не найдены") { retry++ }
         }
         if (episodes.isNotEmpty()) {
             item { Text("Доступные серии · ${episodes.size}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold,

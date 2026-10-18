@@ -14,9 +14,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
+import java.io.File
+import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** KAA JSON endpoints, observed in third-party clients Oct 2026. Subject to upstream changes. */
-class KaaSource {
+class KaaSource(private val persistentDir: File? = null) {
     private val base = "https://kaa.lt"
     private val alternate = AnivexaSource()
     private val dunya = AnimeDunyaSource()
@@ -31,6 +35,96 @@ class KaaSource {
     private val episodeLocks = Array(32) { Mutex() }
     private val discoveryCache = ConcurrentHashMap<Int, CacheEntry<List<KaaShow>>>()
 
+    // Persistent metadata only. Never write expiring HLS URLs, cookies or tokens to disk.
+    private fun fileFor(prefix: String, key: String): File? {
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return persistentDir?.resolve("$prefix-$digest.json")
+    }
+
+    private suspend fun storedShows(anime: Anime): List<KaaShow> = withContext(Dispatchers.IO) {
+        runCatching {
+            val file = fileFor("matches", anime.id.toString()) ?: return@withContext emptyList()
+            if (!file.exists()) return@withContext emptyList()
+            val json = JSONObject(file.readText())
+            if (json.optInt("animeId") != anime.id || System.currentTimeMillis() - json.optLong("savedAt") > 3 * 86_400_000L)
+                return@withContext emptyList()
+            val rows = json.optJSONArray("shows") ?: JSONArray()
+            (0 until minOf(rows.length(), 8)).mapNotNull { i ->
+                val row = rows.optJSONObject(i) ?: return@mapNotNull null
+                val provider = row.optString("provider")
+                val slug = row.optString("slug")
+                if (provider !in listOf("kaa", "anipm", "dunya") && !provider.startsWith("anivexa:"))
+                    return@mapNotNull null
+                if (slug.isBlank() || slug.length > 220) return@mapNotNull null
+                val year = row.optInt("year").takeIf { it > 1900 }
+                if (year != null && anime.year != null && year != anime.year) return@mapNotNull null
+                KaaShow(slug, row.optString("title"), row.optString("originalTitle"),
+                    year, row.optInt("score").coerceIn(0, 100), provider)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private suspend fun storeShows(anime: Anime, shows: List<KaaShow>) = withContext(Dispatchers.IO) {
+        if (shows.isEmpty()) return@withContext
+        runCatching {
+            val file = fileFor("matches", anime.id.toString()) ?: return@runCatching
+            file.parentFile?.mkdirs()
+            val rows = JSONArray()
+            shows.distinctBy { it.provider to it.slug }.take(8).forEach { show ->
+                rows.put(JSONObject().put("provider", show.provider).put("slug", show.slug)
+                    .put("title", show.title).put("originalTitle", show.originalTitle)
+                    .put("year", show.year).put("score", show.score))
+            }
+            val json = JSONObject().put("animeId", anime.id)
+                .put("savedAt", System.currentTimeMillis()).put("shows", rows)
+            val temp = File(file.path + ".tmp")
+            temp.writeText(json.toString())
+            if (!temp.renameTo(file)) { file.writeText(json.toString()); temp.delete() }
+        }
+    }
+
+    private suspend fun storedEpisodes(show: KaaShow): List<Episode> = withContext(Dispatchers.IO) {
+        runCatching {
+            val file = fileFor("episodes", "${show.provider}:${show.slug}")
+                ?: return@withContext emptyList()
+            if (!file.exists()) return@withContext emptyList()
+            val json = JSONObject(file.readText())
+            val now = System.currentTimeMillis()
+            val yearNow = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+            val ttl = if (show.year != null && show.year < yearNow) 24 * 60 * 60_000L else 4 * 60 * 60_000L
+            if (now - json.optLong("savedAt") > ttl) return@withContext emptyList()
+            val rows = json.optJSONArray("episodes") ?: JSONArray()
+            (0 until minOf(rows.length(), 10_000)).mapNotNull { i ->
+                val ep = rows.optJSONObject(i) ?: return@mapNotNull null
+                val num = ep.optInt("number")
+                val slug = ep.optString("slug")
+                if (num !in 1..10000 || slug.isBlank() || slug.length > 300) return@mapNotNull null
+                Episode(num, slug, ep.optString("title"),
+                    ep.optInt("minutes").takeIf { it > 0 },
+                    ep.optString("thumbnail").takeIf { it.startsWith("https://") }.orEmpty(),
+                    ep.optInt("seconds").takeIf { it > 0 })
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private suspend fun storeEpisodes(show: KaaShow, episodes: List<Episode>) = withContext(Dispatchers.IO) {
+        if (episodes.isEmpty()) return@withContext
+        runCatching {
+            val file = fileFor("episodes", "${show.provider}:${show.slug}") ?: return@runCatching
+            file.parentFile?.mkdirs()
+            val rows = JSONArray()
+            episodes.forEach { ep -> rows.put(JSONObject().put("number", ep.number)
+                .put("slug", ep.slug).put("title", ep.title).put("minutes", ep.durationMinutes)
+                .put("thumbnail", ep.thumbnail).put("seconds", ep.durationSeconds)) }
+            val json = JSONObject().put("savedAt", System.currentTimeMillis()).put("episodes", rows)
+            val tmp = File(file.path + ".tmp")
+            tmp.writeText(json.toString())
+            if (!tmp.renameTo(file)) { file.writeText(json.toString()); tmp.delete() }
+        }
+    }
+
+
     private fun streamKey(show: KaaShow, episode: Episode): String =
         "${show.provider}:${show.slug}:${episode.slug}"
 
@@ -40,6 +134,8 @@ class KaaSource {
      * all-or-nothing blocking request.
      */
     fun invalidate(animeId: Int) {
+        // Explicit refresh also removes the persistent lookup for this title.
+        fileFor("matches", animeId.toString())?.delete()
         // Retry must not discard caches of unrelated titles/episodes.
         val shows = discoveryCache.remove(animeId)?.data.orEmpty() +
             searchCache.remove(animeId)?.data.orEmpty()
@@ -65,10 +161,12 @@ class KaaSource {
         }
         if (discoveryCache.size > 64) discoveryCache.clear()
         val permits = Semaphore(6)
+        val scheduled = ConcurrentHashMap.newKeySet<String>()
         val seen = ConcurrentHashMap.newKeySet<String>()
         val verified = java.util.Collections.synchronizedList(ArrayList<KaaShow>())
 
         suspend fun check(show: KaaShow) {
+            if (!scheduled.add("${show.provider}:${show.slug}")) return
             permits.withPermit {
                 val result = withTimeoutOrNull(if (show.provider == "anipm") 14_000L else 7000L) {
                     try {
@@ -115,13 +213,23 @@ class KaaSource {
             }
         }
 
-        val scheduled = ConcurrentHashMap.newKeySet<String>()
+        // Verify remembered IDs first; bypass all title-search APIs on a hit.
+        val previous = storedShows(anime)
+        if (previous.isNotEmpty()) {
+            val checks = previous.take(6).map { candidate -> launch { check(candidate) } }
+            checks.forEach { it.join() }
+            val ready = synchronized(verified) { verified.toList() }
+            if (ready.isNotEmpty()) {
+                discoveryCache[anime.id] = CacheEntry(System.currentTimeMillis() + 90_000L, ready)
+                return@supervisorScope
+            }
+        }
         val kaaJob = launch {
             try {
                 search(anime) { matches ->
                     matches.filter { it.score >= 55 && (anime.year == null || it.year == null ||
                         it.year == anime.year) }.take(2).forEach { candidate ->
-                        if (scheduled.add(candidate.slug)) launch { check(candidate) }
+                        launch { check(candidate) }
                     }
                 }
             } catch (cancel: CancellationException) {
@@ -150,10 +258,9 @@ class KaaSource {
         dunyaJob.join()
         anipmJob.join()
         // Reuse successful checks when navigating back.
-        discoveryCache[anime.id] = CacheEntry(
-            System.currentTimeMillis() + 90_000L,
-            synchronized(verified) { verified.toList() }
-        )
+        val finalResults = synchronized(verified) { verified.toList() }
+        discoveryCache[anime.id] = CacheEntry(System.currentTimeMillis() + 90_000L, finalResults)
+        storeShows(anime, finalResults)
     }
 
     private suspend fun previewEpisode(show: KaaShow): Episode? {
@@ -280,6 +387,21 @@ class KaaSource {
     }
 
     suspend fun episodes(show: KaaShow): List<Episode> {
+        val key = "${show.provider}:${show.slug}"
+        cached(episodesCache[key])?.let { return it }
+        storedEpisodes(show).takeIf { it.isNotEmpty() }?.let {
+            episodesCache[key] = CacheEntry(System.currentTimeMillis() + 4 * 60_000L, it)
+            return it
+        }
+        val results = networkEpisodes(show)
+        if (results.isNotEmpty()) {
+            episodesCache[key] = CacheEntry(System.currentTimeMillis() + 4 * 60_000L, results)
+            storeEpisodes(show, results)
+        }
+        return results
+    }
+
+    private suspend fun networkEpisodes(show: KaaShow): List<Episode> {
         if (episodesCache.size > 96) episodesCache.clear()
         if (show.provider == "anipm") return anipm.episodes(show)
         if (show.provider == "dunya") return dunya.episodes(show)
