@@ -160,7 +160,8 @@ fun PlayerPage(
         }
     }
 
-    Column(modifier.fillMaxSize().background(PageBg)) {
+    Column(modifier.fillMaxSize().background(PageBg)
+        .then(if (fullscreen) Modifier else Modifier.systemBarsPadding())) {
         if (!fullscreen) Row(
             Modifier.fillMaxWidth().padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
