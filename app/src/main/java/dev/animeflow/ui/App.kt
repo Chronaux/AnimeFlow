@@ -95,7 +95,7 @@ fun AnimeFlowApp() {
     ) { padding ->
         when (val current = page) {
             Page.Home -> savedPages.SaveableStateProvider("home") {
-                HomePage(Modifier.padding(padding), repo,
+                HomePage(Modifier.padding(padding), repo, store,
                     onOpen = { detailOrigin = Page.Home; page = Page.Detail(it) },
                     onCheckUpdates = { updateCheckRequest++ })
             }
@@ -133,7 +133,7 @@ private fun Brand(onCheckUpdates: () -> Unit) {
 }
 
 @Composable
-private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime) -> Unit,
+private fun HomePage(modifier: Modifier, repo: AniListRepository, store: WatchStore, onOpen: (Anime) -> Unit,
     onCheckUpdates: () -> Unit, searchMode: Boolean = false, onBack: () -> Unit = {}) {
     var query by rememberSaveable { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf("Тренды") }
@@ -221,6 +221,9 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime
             }
             if (!pending && error == null && anime.isEmpty() && query.isNotBlank())
                 item(span = { GridItemSpan(maxLineSpan) }) { ErrorSection("Ничего не найдено") }
+            if (!searchMode) item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
+                ContinueWatchingStrip(store, open)
+            }
             if (!searchMode && anime.isNotEmpty()) item(key = "featured", span = { GridItemSpan(maxLineSpan) }) {
                 AnimeFeedCard(anime.first(), onClick = { open(anime.first()) })
             }
@@ -261,6 +264,33 @@ internal fun AnimeFeedCard(anime: Anime, onClick: () -> Unit, modifier: Modifier
                 val facts = listOfNotNull(anime.year?.toString(), anime.rating?.let { "★ ${"%.1f".format(it / 10.0)}" },
                     anime.genres.firstOrNull()?.let(::localizedGenre))
                 Text(facts.joinToString(" · "), color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContinueWatchingStrip(store: WatchStore, onOpen: (Anime) -> Unit) {
+    val recent = remember { store.recentIds().mapNotNull(store::cachedAnime).filter { store.episode(it.id) > 0 }.take(6) }
+    if (recent.isEmpty()) return
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Text("Продолжить просмотр", fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
+            modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            recent.forEach { anime ->
+                Column(Modifier.width(174.dp).clickable(onClickLabel = "Продолжить ${anime.title}") { onOpen(anime) }) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(10.dp)).background(SurfaceOne)) {
+                        AsyncImage(model = anime.banner.ifBlank { anime.cover }, contentDescription = null,
+                            contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        Box(Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = .5f), CircleShape)
+                            .padding(7.dp)) { Icon(Icons.Default.PlayArrow, null, tint = Color.White) }
+                    }
+                    Text(anime.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 4.dp))
+                    Text("Серия ${store.episode(anime.id)}", color = Muted, fontSize = 11.sp)
+                }
             }
         }
     }

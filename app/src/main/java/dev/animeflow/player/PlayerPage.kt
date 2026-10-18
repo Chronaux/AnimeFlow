@@ -82,7 +82,7 @@ fun PlayerPage(
     var playbackEnded by remember(episode.number) { mutableStateOf(false) }
     var cancelNext by remember(episode.number) { mutableStateOf(false) }
     var nextCountdown by remember(episode.number) { mutableIntStateOf(5) }
-    LaunchedEffect(anime.id) { store.recordWatch(anime) }
+    LaunchedEffect(playbackReady, anime.id) { if (playbackReady) store.recordWatch(anime) }
     var retryAttempt by remember(show.provider, show.slug, episode.slug) { mutableIntStateOf(0) }
     var failedUrls by remember(show.provider, show.slug, episode.slug) {
         mutableStateOf<Set<String>>(emptySet())
@@ -234,6 +234,9 @@ fun PlayerPage(
                 fullscreen = fullscreen, onToggleFullscreen = { fullscreen = !fullscreen },
                 title = anime.title, onBack = onBack, onReady = { playbackReady = true },
                  onEnded = { playbackEnded = true },
+                 autoNextRemaining = nextCountdown.takeIf { playbackEnded && autoNext && !cancelNext && followingEpisode != null },
+                 onCancelAutoNext = { cancelNext = true },
+                 onPlayNextNow = { followingEpisode?.let(onEpisodeChange) },
                 onPreviousEpisode = episodeList.lastOrNull { it.number < episode.number }?.let { previous -> { onEpisodeChange(previous) } },
                 onNextEpisode = episodeList.firstOrNull { it.number > episode.number }?.let { next -> { onEpisodeChange(next) } }
             )
@@ -368,6 +371,8 @@ internal fun EmbeddedPlayer(
     onBack: () -> Unit,
     onReady: () -> Unit,
     onEnded: () -> Unit = {},
+    autoNextRemaining: Int? = null, onCancelAutoNext: () -> Unit = {},
+    onPlayNextNow: () -> Unit = {},
     onPreviousEpisode: (() -> Unit)? = null,
     onNextEpisode: (() -> Unit)? = null,
     onFirstFrame: () -> Unit = {}
@@ -481,6 +486,7 @@ internal fun EmbeddedPlayer(
     var settingsMenu by remember(exo) { mutableStateOf(false) }
     var settingsSection by remember(exo) { mutableStateOf("root") }
     var speed by remember(exo) { mutableFloatStateOf(store.playbackSpeed()) }
+    var subtitleSize by remember(exo) { mutableIntStateOf(store.subtitleSize()) }
     var temporarySpeed by remember(exo) { mutableStateOf(false) }
     val settingsSheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -598,6 +604,7 @@ internal fun EmbeddedPlayer(
                 it.keepScreenOn = isPlaying
                 // Default-position captions remain above the themed seek controls.
                 it.subtitleView?.setBottomPaddingFraction(if (controlsVisible || settingsMenu) { if (fullscreen) .18f else .32f } else .08f)
+                it.subtitleView?.setFractionalTextSize(.052f * subtitleSize / 100f)
             }
         )
         PlayerGestureSurface(
@@ -651,6 +658,7 @@ internal fun EmbeddedPlayer(
                     "quality" -> "Качество видео"
                     "audio" -> "Аудиодорожка"
                     "speed" -> "Скорость воспроизведения"
+                    "captionStyle" -> "Размер субтитров"
                     else -> "Настройки плеера"
                 }, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                 if (settingsSection == "root") {
@@ -675,6 +683,11 @@ internal fun EmbeddedPlayer(
                         text = { Text("Аудио · ${audios.size} дорожек") },
                         leadingIcon = { Icon(Icons.Default.Language, null) },
                         onClick = { settingsSection = "audio" }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Размер субтитров · ${subtitleSize}%") },
+                        leadingIcon = { Icon(Icons.Default.FormatSize, null) },
+                        onClick = { settingsSection = "captionStyle" }
                     )
                     DropdownMenuItem(
                         text = { Text("Скорость · ${speed}x") },
@@ -822,6 +835,19 @@ internal fun EmbeddedPlayer(
                                 enabled = false, onClick = {}
                             )
                         }
+                        "captionStyle" -> {
+                            listOf(75, 100, 125, 150).forEach { value ->
+                                DropdownMenuItem(
+                                    text = { Text("${value}%") },
+                                    trailingIcon = { if (subtitleSize == value) Icon(Icons.Default.Check, null) },
+                                    onClick = {
+                                        subtitleSize = value
+                                        store.setSubtitleSize(value)
+                                        settingsMenu = false
+                                    }
+                                )
+                            }
+                        }
                         "speed" -> {
                             listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { value ->
                                 DropdownMenuItem(
@@ -848,6 +874,17 @@ internal fun EmbeddedPlayer(
         }
         }
 
+        if (fullscreen && autoNextRemaining != null) {
+            Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                color = SurfaceOne, shape = RoundedCornerShape(12.dp)) {
+                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Следующая серия через ${autoNextRemaining} с",
+                        modifier = Modifier.weight(1f), fontSize = 13.sp)
+                    TextButton(onClick = onCancelAutoNext) { Text("Отмена") }
+                    TextButton(onClick = onPlayNextNow) { Text("Смотреть") }
+                }
+            }
+        }
         if (!fullscreen) Row(Modifier.fillMaxWidth().clickable {
             interact(); settingsSection = "servers"; settingsMenu = true
         }.padding(horizontal = 12.dp, vertical = 9.dp),

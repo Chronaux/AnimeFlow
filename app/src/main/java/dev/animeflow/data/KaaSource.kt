@@ -374,7 +374,8 @@ class KaaSource {
                 row.optLong("duration_ms").takeIf { it > 0 }?.div(60000)?.toInt(),
                 row.optJSONObject("thumbnail")?.optString("sm")?.takeIf {
                     it.matches(Regex("[a-zA-Z0-9/_-]+"))
-                }?.let { "$base/image/thumbnail/$it.webp" }.orEmpty())
+                }?.let { "$base/image/thumbnail/$it.webp" }.orEmpty(),
+                row.optLong("duration_ms").takeIf { it > 0 }?.div(1000)?.toInt())
         }
     }
 

@@ -33,6 +33,8 @@ class WatchStore(context: Context) {
     fun setAudioLanguage(language: String) { prefs.edit().putString("player_audio", language).apply() }
     fun qualityHeight(): Int = prefs.getInt("player_quality_height", 0).coerceAtLeast(0)
     fun setQualityHeight(height: Int) { prefs.edit().putInt("player_quality_height", height.coerceAtLeast(0)).apply() }
+    fun subtitleSize(): Int = prefs.getInt("player_subtitle_size", 100).coerceIn(75, 150)
+    fun setSubtitleSize(size: Int) { prefs.edit().putInt("player_subtitle_size", size.coerceIn(75, 150)).apply() }
     fun autoNext(): Boolean = prefs.getBoolean("player_autonext", true)
     fun setAutoNext(enabled: Boolean) { prefs.edit().putBoolean("player_autonext", enabled).apply() }
     fun save(animeId: Int, episode: Int, positionMs: Long) {
