@@ -38,6 +38,7 @@ class KaaSource {
         verifiedCache.clear()
         episodesCache.clear()
         alternate.invalidate(animeId)
+        dunya.invalidate()
         StreamRanking.invalidate()
     }
 
@@ -46,6 +47,7 @@ class KaaSource {
             it.forEach(onFound)
             return@supervisorScope
         }
+        if (discoveryCache.size > 64) discoveryCache.clear()
         val permits = Semaphore(6)
         val seen = ConcurrentHashMap.newKeySet<String>()
         val verified = java.util.Collections.synchronizedList(ArrayList<KaaShow>())
@@ -233,6 +235,7 @@ class KaaSource {
     }
 
     suspend fun episodes(show: KaaShow): List<Episode> {
+        if (episodesCache.size > 96) episodesCache.clear()
         if (show.provider == "dunya") return dunya.episodes(show)
         if (show.provider != "kaa") return alternate.episodes(show)
         cached(episodesCache[show.slug])?.let { return it }
@@ -293,6 +296,7 @@ class KaaSource {
 
     /** All candidate HLS links, including each independent CatStream host from KAA. */
     suspend fun streams(show: KaaShow, episode: Episode): List<StreamInfo> {
+        if (verifiedCache.size > 128) verifiedCache.clear()
         cached(verifiedCache[streamKey(show, episode)])?.let { return it }
         if (show.provider == "dunya") return dunya.streams(show, episode)
         if (show.provider != "kaa") return alternate.streams(show, episode)

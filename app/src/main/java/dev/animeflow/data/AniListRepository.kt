@@ -58,6 +58,8 @@ class AniListRepository(
     private fun key(search: String, popular: Boolean) = "${search.trim().lowercase(Locale.ROOT)}:$popular"
     private fun diskFile(popular: Boolean) = cacheDir?.resolve("anilist-${if (popular) "popular" else "trending"}.json")
 
+    fun memoryDiscover(search: String, popular: Boolean): List<Anime> = discoverCache[key(search, popular)]?.items.orEmpty()
+
     /** A previous catalog appears before the network request, including offline starts. */
     suspend fun cachedDiscover(search: String, popular: Boolean): List<Anime> {
         discoverCache[key(search, popular)]?.let { return it.items }

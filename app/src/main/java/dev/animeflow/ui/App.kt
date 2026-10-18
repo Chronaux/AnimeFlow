@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import coil3.compose.AsyncImage
 import dev.animeflow.data.*
 import dev.animeflow.player.PlayerPage
@@ -47,11 +48,13 @@ fun AnimeFlowApp() {
     val kaa = remember { KaaSource() }
     val store = remember { WatchStore(context.applicationContext) }
     var page by remember { mutableStateOf<Page>(Page.Home) }
+    var detailOrigin by remember { mutableStateOf<Page>(Page.Home) }
     val savedPages = rememberSaveableStateHolder()
     var updateCheckRequest by remember { mutableIntStateOf(0) }
     val goBack = {
         page = when (val p = page) {
             is Page.Player -> Page.Detail(p.anime)
+            is Page.Detail -> detailOrigin
             else -> Page.Home
         }
     }
@@ -75,13 +78,13 @@ fun AnimeFlowApp() {
         when (val current = page) {
             Page.Home -> savedPages.SaveableStateProvider("home") {
                 HomePage(Modifier.padding(padding), repo,
-                    onOpen = { page = Page.Detail(it) },
+                    onOpen = { detailOrigin = Page.Home; page = Page.Detail(it) },
                     onCheckUpdates = { updateCheckRequest++ })
             }
             Page.Favorites -> FavoritesPage(Modifier.padding(padding), repo, store,
-                onOpen = { page = Page.Detail(it) })
-            is Page.Detail -> DetailPage(Modifier.padding(padding), current.anime, repo, kaa, store,
-                onBack = goBack, onPlay = { show, ep -> page = Page.Player(current.anime, show, ep) })
+                onOpen = { detailOrigin = Page.Favorites; page = Page.Detail(it) })
+            is Page.Detail -> savedPages.SaveableStateProvider("detail-${current.anime.id}") { DetailPage(Modifier.padding(padding), current.anime, repo, kaa, store,
+                onBack = goBack, onPlay = { show, ep -> page = Page.Player(current.anime, show, ep) }) }
             is Page.Player -> PlayerPage(Modifier.padding(padding), current.anime, current.show,
                 current.episode, kaa, store, onBack = goBack,
                 onEpisodeChange = { next -> page = Page.Player(current.anime, current.show, next) })
@@ -113,14 +116,16 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime
     onCheckUpdates: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf("Тренды") }
-    var anime by remember { mutableStateOf<List<Anime>>(emptyList()) }
+    var anime by remember { mutableStateOf(repo.memoryDiscover(query, sort == "Популярное")) }
     var pending by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
 
+    val columns = (LocalConfiguration.current.screenWidthDp / 170).coerceIn(2, 4)
+    var displayedKey by remember { mutableStateOf(query to sort) }
     var refresh by remember { mutableIntStateOf(0) }
     LaunchedEffect(query, sort, refresh) {
         pending = true; error = null
-        anime = emptyList()
+        if (displayedKey != (query to sort)) { anime = emptyList(); displayedKey = query to sort }
         if (query.isNotBlank()) delay(300)
         anime = repo.cachedDiscover(query, sort == "Популярное")
         try { anime = repo.discover(query.trim(), popular = sort == "Популярное") }
@@ -179,11 +184,11 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime
                     modifier = Modifier.padding(start = 20.dp, top = 28.dp, bottom = 16.dp),
                     fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             }
-            items(gridAnime.chunked(2), key = { row -> row.first().id }) { row ->
+            items(gridAnime.chunked(columns), key = { row -> row.first().id }) { row ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { item -> AnimeTile(item, Modifier.weight(1f), onClick = { onOpen(item) }) }
-                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -282,6 +287,7 @@ private fun FavoritesPage(modifier: Modifier, repo: AniListRepository, store: Wa
 private fun DetailPage(modifier: Modifier, anime: Anime, repo: AniListRepository, source: KaaSource, store: WatchStore,
     onBack: () -> Unit, onPlay: (KaaShow, Episode) -> Unit) {
     var candidates by remember(anime.id) { mutableStateOf<List<KaaShow>>(emptyList()) }
+    var selectedKey by rememberSaveable(anime.id) { mutableStateOf("") }
     var selected by remember(anime.id) { mutableStateOf<KaaShow?>(null) }
     var episodes by remember(anime.id) { mutableStateOf<List<Episode>>(emptyList()) }
     var loadingShows by remember(anime.id) { mutableStateOf(true) }
@@ -315,7 +321,12 @@ private fun DetailPage(modifier: Modifier, anime: Anime, repo: AniListRepository
                     .sortedWith(compareByDescending<KaaShow> { it.hasEnglishSubs }
                         .thenBy { it.latencyMs ?: Long.MAX_VALUE })
                 // Keep the viewer's selection stable as more sources arrive.
-                if (selected == null) selected = verified
+                if (selected == null && (selectedKey.isEmpty() || selectedKey == verified.provider + ":" + verified.slug)) {
+                    selected = verified; selectedKey = verified.provider + ":" + verified.slug
+                }
+            }
+            if (selected == null) candidates.firstOrNull()?.let {
+                selected = it; selectedKey = it.provider + ":" + it.slug
             }
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
@@ -411,8 +422,8 @@ private fun DetailPage(modifier: Modifier, anime: Anime, repo: AniListRepository
                     .clip(RoundedCornerShape(18.dp))
                     .background(if (chosen) Accent.copy(alpha = .12f) else SurfaceOne)
                     .border(1.dp, if (chosen) Accent.copy(alpha = .5f) else SurfaceTwo, RoundedCornerShape(18.dp))
-                    .clickable { selected = show }.padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = chosen, onClick = { selected = show })
+                    .clickable { selected = show; selectedKey = show.provider + ":" + show.slug }.padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = chosen, onClick = { selected = show; selectedKey = show.provider + ":" + show.slug })
                     Spacer(Modifier.width(5.dp))
                     Column(Modifier.weight(1f)) {
                         Text(if (show.provider == "kaa") "KAA · ${show.title}"

@@ -35,3 +35,55 @@ jobs:
           name: AnimeFlow-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnimeFlow-test-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+
+  smoke:
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AnimeFlow-debug-apk
+          path: apk
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Launch app and capture phone UI
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            mkdir -p smoke
+            adb install -r apk/app-debug.apk
+            adb shell am start -W -n dev.animeflow/.MainActivity
+            sleep 12
+            adb shell pidof dev.animeflow
+            adb shell screencap -p /sdcard/home.png
+            adb pull /sdcard/home.png smoke/home.png
+            adb shell input swipe 540 1650 540 700 350
+            sleep 2
+            adb shell screencap -p /sdcard/catalog.png
+            adb pull /sdcard/catalog.png smoke/catalog.png
+            adb logcat -d -b crash > smoke/crash.txt
+            test ! -s smoke/crash.txt
+      - name: Upload native UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnimeFlow-native-smoke
+          path: smoke/
+          if-no-files-found: warn

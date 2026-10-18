@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -345,6 +346,9 @@ private fun EmbeddedPlayer(
             .setDefaultRequestProperties(mapOf("Referer" to stream.referer, "Origin" to stream.origin))
         ExoPlayer.Builder(context)
             .setTrackSelector(selector)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+            .setHandleAudioBecomingNoisy(true)
             .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
             .setLoadControl(DefaultLoadControl.Builder()
                 .setBufferDurationsMs(15_000, 45_000, 1_000, 2_500).build())

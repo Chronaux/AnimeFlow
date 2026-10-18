@@ -28,7 +28,7 @@ internal class AnivexaSource {
     )
     private data class CacheEntry(val expiresAt: Long, val value: JSONObject)
     private val episodesCache = ConcurrentHashMap<String, CacheEntry>()
-    private val indexMutex = ConcurrentHashMap<String, Mutex>()
+    private val indexMutex = Array(32) { Mutex() }
 
     fun invalidate(id: Int) { episodesCache.keys.removeAll { it.startsWith("$id:") } }
 
@@ -37,8 +37,8 @@ internal class AnivexaSource {
         require(anilistId > 0) { "Некорректный AniList ID" }
         episodesCache[key]?.takeIf { it.expiresAt > System.currentTimeMillis() }
             ?.let { return it.value }
-        // Multiple parallel checks must share one AniList-ID lookup.
-        return indexMutex.getOrPut(key) { Mutex() }.withLock {
+        // Deduplicate a provider lookup; unrelated providers may complete independently.
+        return indexMutex[(key.hashCode() and Int.MAX_VALUE) % indexMutex.size].withLock {
             episodesCache[key]?.takeIf {
                 it.expiresAt > System.currentTimeMillis()
             }?.let { return@withLock it.value }
@@ -56,12 +56,12 @@ internal class AnivexaSource {
         providers.forEach { provider ->
             launch {
                 try {
-                    withTimeoutOrNull(6500) {
-                        val rows = index(anime.id, provider).optJSONObject(provider)
+                    val rows = withTimeoutOrNull(6500) {
+                        index(anime.id, provider).optJSONObject(provider)
                             ?.optJSONObject("episodes")?.optJSONArray("sub")
-                        if (rows != null && rows.length() > 0)
-                            onFound(KaaShow(anime.id.toString(), anime.title, "", anime.year, 100, "anivexa:$provider"))
                     }
+                    if (rows != null && rows.length() > 0)
+                        onFound(KaaShow(anime.id.toString(), anime.title, "", anime.year, 100, "anivexa:$provider"))
                 } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
                 catch (_: Exception) { }
             }

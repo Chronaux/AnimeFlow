@@ -11,7 +11,9 @@ import java.util.concurrent.ConcurrentHashMap
 internal class AnimeDunyaSource {
     private val base = "https://anime-dunya.com"
     private val cache = ConcurrentHashMap<String, Pair<Long, List<Episode>>>()
-    private val locks = ConcurrentHashMap<String, Mutex>()
+    private val locks = Array(16) { Mutex() }
+
+    fun invalidate() { cache.clear() }
 
     fun show(anime: Anime): KaaShow? = anime.malId?.takeIf { it > 0 }?.let {
         KaaShow(it.toString(), anime.title, "", anime.year, 100, "dunya")
@@ -19,7 +21,7 @@ internal class AnimeDunyaSource {
 
     suspend fun episodes(show: KaaShow): List<Episode> {
         val id = show.slug.toIntOrNull()?.takeIf { it > 0 } ?: return emptyList()
-        return locks.getOrPut(show.slug) { Mutex() }.withLock {
+        return locks[(show.slug.hashCode() and Int.MAX_VALUE) % locks.size].withLock {
             cache[show.slug]?.takeIf { it.first > System.currentTimeMillis() }?.let { return@withLock it.second }
             val rows = field(Http.textGet("$base/en/anime/$id", "$base/"), "episodes") as? JSONArray
                 ?: return@withLock emptyList()
