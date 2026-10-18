@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.test.espresso.Espresso.closeSoftKeyboard
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.animeflow.MainActivity
@@ -31,7 +30,6 @@ class AppNavigationTest {
         compose.onNodeWithText("Поиск").performClick()
         compose.onNodeWithText("Поиск аниме").assertExists()
         screenshot("app-search")
-        closeSoftKeyboard()
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithText("AnimeFlow").assertExists()
         compose.onNodeWithText("Библиотека").performClick()
