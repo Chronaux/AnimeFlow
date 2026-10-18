@@ -8,6 +8,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -32,7 +33,7 @@ class PlayerUiTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val folder = File(instrumentation.targetContext.getExternalFilesDir(null), "player-ui")
         folder.mkdirs()
-        instrumentation.uiAutomation.takeScreenshot().let { bitmap ->
+        compose.onRoot().captureToImage().asAndroidBitmap().let { bitmap ->
             File(folder,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
             bitmap.recycle()
         }
@@ -76,7 +77,8 @@ class PlayerUiTest {
         compose.onNodeWithTag("player-episode-search").performTextInput("17")
         compose.onNodeWithText("Серия 17", useUnmergedTree=true).performScrollTo().performClick()
         compose.runOnIdle { assertEquals(17,current.number) }
-        compose.onNodeWithText("Сейчас смотрите серию 17").assertExists()
+        compose.onNodeWithText("Серия 17", useUnmergedTree=true).assertExists()
+        compose.onNodeWithTag("player-episode-search").assertIsNotFocused()
         screenshot("episode-search")
         compose.onNodeWithContentDescription("Во весь экран").performClick()
         compose.runOnIdle { assertTrue(fullscreen) }

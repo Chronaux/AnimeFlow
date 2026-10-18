@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -16,6 +18,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,10 +49,12 @@ internal fun PlayerEpisodes(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val focusManager = LocalFocusManager.current
+    val selectEpisode: (Episode) -> Unit = { focusManager.clearFocus(); onSelect(it) }
     val filtered = remember(episodes, query) { filterPlayerEpisodes(episodes, query) }
     // Two header items precede episodes. Do not reset the viewer's scroll position
     // during ordinary playback/progress changes.
-    LazyColumn(modifier, state = listState,
+    LazyColumn(modifier.imePadding(), state = listState,
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item(key = "title") {
@@ -74,14 +80,16 @@ internal fun PlayerEpisodes(
                     val previous = episodes.lastOrNull { it.number < current.number }
                     val next = episodes.firstOrNull { it.number > current.number }
                     PlayerIconButton(Icons.Default.SkipPrevious, "Предыдущая серия",
-                        onClick = { previous?.let(onSelect) }, enabled = previous != null)
+                        onClick = { previous?.let(selectEpisode) }, enabled = previous != null)
                     PlayerIconButton(Icons.Default.SkipNext, "Следующая серия",
-                        onClick = { next?.let(onSelect) }, enabled = next != null)
+                        onClick = { next?.let(selectEpisode) }, enabled = next != null)
                 }
             }
         }
         item(key = "search") {
-            OutlinedTextField(query, onValueChange = { query = it; listState.requestScrollToItem(0) }, singleLine = true,
+            OutlinedTextField(query, onValueChange = { query = it; listState.requestScrollToItem(1) }, singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 modifier = Modifier.fillMaxWidth().testTag("player-episode-search"), shape = RoundedCornerShape(16.dp),
                 placeholder = { Text("Номер или название серии", fontSize = 13.sp) },
                 leadingIcon = { Icon(Icons.Default.Search, null, tint = Muted) },
@@ -110,7 +118,7 @@ internal fun PlayerEpisodes(
                 border = BorderStroke(1.dp, if (active) Accent.copy(alpha = .6f) else SurfaceTwo),
                 shape = RoundedCornerShape(18.dp)) {
                 Row(Modifier.fillMaxWidth().clickable(enabled = !active,
-                    onClickLabel = "Смотреть серию ${episode.number}") { onSelect(episode) }
+                    onClickLabel = "Смотреть серию ${episode.number}") { selectEpisode(episode) }
                     .padding(horizontal = 12.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
