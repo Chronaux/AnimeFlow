@@ -100,7 +100,7 @@ fun AnimeFlowApp() {
                     onCheckUpdates = { updateCheckRequest++ })
             }
             Page.Search -> savedPages.SaveableStateProvider("search") {
-                HomePage(Modifier.padding(padding), repo,
+                HomePage(Modifier.padding(padding), repo, store,
                     onOpen = { detailOrigin = Page.Search; page = Page.Detail(it) },
                     onCheckUpdates = { updateCheckRequest++ }, searchMode = true,
                     onBack = { page = Page.Home })
