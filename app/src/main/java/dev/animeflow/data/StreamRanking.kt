@@ -21,7 +21,11 @@ internal object StreamRanking {
     }
 
     fun rank(streams: List<StreamInfo>): List<StreamInfo> =
-        streams.distinctBy { it.url }.sortedWith(
+        streams.groupBy { it.url }.values.map { variants ->
+            val preferred = variants.sortedWith(compareByDescending<StreamInfo> { it.latencyMs != null }
+                .thenByDescending(::hasEnglish).thenByDescending { it.subtitles.size }).first()
+            preferred.copy(subtitles = variants.flatMap { it.subtitles }.distinctBy { it.url })
+        }.sortedWith(
             compareByDescending<StreamInfo> { it.latencyMs != null }
                 .thenByDescending(::hasEnglish)
                 .thenBy { it.latencyMs ?: Long.MAX_VALUE }
@@ -41,7 +45,7 @@ internal object StreamRanking {
         measure: suspend (StreamInfo) -> Long? = { Http.hlsManifestLatency(it) },
         onVerified: (StreamInfo) -> Unit = {}
     ): List<StreamInfo> = supervisorScope {
-        val measured = streams.distinctBy { it.url }.take(12).map { candidate ->
+        val measured = rank(streams).take(12).map { candidate ->
             async {
                 permits.withPermit {
                     val key = "${candidate.format}|${candidate.url}|${candidate.referer}|${candidate.origin}"

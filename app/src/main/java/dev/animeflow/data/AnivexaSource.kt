@@ -1,10 +1,7 @@
 package dev.animeflow.data
 
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -132,7 +129,7 @@ internal class AnivexaSource {
                 subtitles = (inner + rootSubtitles).distinctBy { it.url },
                 format = format
             )
-        }.distinctBy { it.url }
+        }
         if (playable.isEmpty()) {
             val embedOnly = (0 until streams.length()).any {
                 streams.optJSONObject(it)?.optString("type")?.equals("embed", true) == true
@@ -142,7 +139,7 @@ internal class AnivexaSource {
                 else "${name(provider)} не предоставил совместимый видеопоток."
             )
         }
-        return playable
+        return StreamRanking.rank(playable)
     }
 
     private fun parseSubtitles(rows: JSONArray?): List<SubtitleTrack> {

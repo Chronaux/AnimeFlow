@@ -40,7 +40,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -110,6 +109,10 @@ fun PlayerPage(
             if (candidates.isEmpty()) return
             StreamRanking.probeAndRank(candidates) { verified ->
                 servers = StreamRanking.rank(servers + verified)
+                val current = stream
+                if (current != null) servers.firstOrNull { it.url == current.url }?.let { enriched ->
+                    if (enriched.subtitles != current.subtitles) stream = current.copy(subtitles = enriched.subtitles)
+                }
                 if (stream == null) {
                     stream = servers.firstOrNull { it.url !in failedUrls }
                     if (stream != null) { error = null; pending = false }
@@ -332,7 +335,19 @@ private fun EmbeddedPlayer(
     val latestFailure by rememberUpdatedState(onStreamFailed)
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val exo = remember(animeId, episodeNumber, stream.url, stream.subtitles) {
+    val subtitleConfigs = remember(stream.subtitles) {
+        stream.subtitles.map { sub ->
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                .setMimeType(sub.mimeType)
+                .setLanguage(sub.language)
+                .setLabel(sub.label)
+                .setSelectionFlags(if (normalizeSubtitleLanguage(sub.language, sub.label) == "en")
+                    C.SELECTION_FLAG_DEFAULT else 0)
+                .build()
+        }
+    }
+
+    val exo = remember(animeId, episodeNumber, stream.url) {
         val selector = DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
                 .setPreferredAudioLanguages("ja", "jpn")
@@ -357,23 +372,12 @@ private fun EmbeddedPlayer(
                 // External KAA WebVTT must be merged with the HLS media item.
                 // If the server provides embedded HLS subtitle renditions,
                 // Media3 will expose those separately in currentTracks.
-                val subs = stream.subtitles.map { sub ->
-                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
-                        .setMimeType(sub.mimeType)
-                        .setLanguage(sub.language)
-                        .setLabel(sub.label)
-                        .setSelectionFlags(
-                            if (normalizeSubtitleLanguage(sub.language, sub.label) == "en")
-                                C.SELECTION_FLAG_DEFAULT else 0
-                        )
-                        .build()
-                }
                 setMediaItem(
                     MediaItem.Builder()
                         .setUri(stream.url)
                         .setMimeType(if (stream.format == "dash")
                             MimeTypes.APPLICATION_MPD else MimeTypes.APPLICATION_M3U8)
-                        .setSubtitleConfigurations(subs)
+                        .setSubtitleConfigurations(subtitleConfigs)
                         .build()
                 )
                 prepare()
@@ -383,13 +387,29 @@ private fun EmbeddedPlayer(
             }
     }
 
+    LaunchedEffect(exo, subtitleConfigs) {
+        val item = exo.currentMediaItem
+        if (item != null && item.localConfiguration?.subtitleConfigurations != subtitleConfigs) {
+            // A faster API can return the same video URL without its subtitles.
+            // Add the later metadata without replacing the player or losing position.
+            val position = exo.currentPosition
+            exo.setMediaItem(item.buildUpon().setSubtitleConfigurations(subtitleConfigs).build(), position)
+            exo.prepare()
+        }
+    }
+
     var isPlaying by remember(exo) { mutableStateOf(exo.isPlaying) }
     var controlsVisible by remember(exo) { mutableStateOf(true) }
     var resumeOnStart by remember(exo) { mutableStateOf(false) }
     DisposableEffect(exo, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> { resumeOnStart = exo.playWhenReady; exo.pause() }
+                Lifecycle.Event.ON_STOP -> {
+                    resumeOnStart = exo.playWhenReady
+                    exo.pause()
+                    if (exo.currentPosition > 0 && exo.playbackState != Player.STATE_ENDED)
+                        store.save(animeId, episodeNumber, exo.currentPosition)
+                }
                 Lifecycle.Event.ON_START -> if (resumeOnStart) { exo.play(); resumeOnStart = false }
                 else -> Unit
             }

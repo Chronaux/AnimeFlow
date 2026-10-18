@@ -353,9 +353,9 @@ class KaaSource {
                     }
                 }
             }.awaitAll()
-        }.filterNotNull().distinctBy { it.url }
+        }.filterNotNull()
         if (results.isEmpty()) error("Видеосерверы недоступны")
-        return results
+        return StreamRanking.rank(results)
     }
 
     suspend fun stream(show: KaaShow, episode: Episode): StreamInfo =
