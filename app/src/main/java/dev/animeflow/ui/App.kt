@@ -394,10 +394,10 @@ private fun DetailPage(modifier: Modifier, anime: Anime, repo: AniListRepository
             source.discoverAvailable(anime) { verified ->
                 candidates = (candidates.filterNot { it.provider == verified.provider && it.slug == verified.slug } + verified)
                     .distinctBy { it.provider + ":" + it.slug }
-                if (selected?.provider == verified.provider && selected?.slug == verified.slug)
-                    selected = verified
                     .sortedWith(compareByDescending<KaaShow> { it.hasEnglishSubs }
                         .thenBy { it.latencyMs ?: Long.MAX_VALUE })
+                if (selected?.provider == verified.provider && selected?.slug == verified.slug)
+                    selected = verified
                 // Keep the viewer's selection stable as more sources arrive.
                 if (selected == null && (selectedKey.isEmpty() || selectedKey == verified.provider + ":" + verified.slug)) {
                     selected = verified; selectedKey = verified.provider + ":" + verified.slug

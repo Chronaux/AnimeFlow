@@ -41,6 +41,16 @@ class StreamRankingTest {
     }
 
     @Test
+    fun sameUrlWithDifferentHeadersMustRemainDistinct() {
+        val first = stream("same", 20).copy(referer = "https://a.example/")
+        val second = stream("same", 40, true).copy(referer = "https://b.example/")
+        val result = StreamRanking.rank(listOf(first, second))
+        assertEquals(2, result.size)
+        assertEquals(setOf(first.referer, second.referer), result.map { it.referer }.toSet())
+        assertEquals("same", result.first().server)
+    }
+
+    @Test
     fun parsesProviderWatchPathsSafely() {
         assertTrue(AnivexaSource.validWatchPath("watch/anibd/16498/sub/anibd-1", "anibd", 16498))
         assertFalse(AnivexaSource.validWatchPath("watch/kaa/16498/sub/kaa-1", "anibd", 16498))

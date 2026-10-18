@@ -63,6 +63,20 @@ class FetchOptimizationTest {
         assertEquals(2, calls)
     }
 
+    @Test fun catalogPaginationUsesCorrectPageAndServerHasNextPage() = runTest {
+        val calls = mutableListOf<Int>()
+        val repo = AniListRepository(request = { payload ->
+            val page = Regex("Page\\(page: (\\d+)").find(payload.getString("query"))?.groupValues?.get(1)?.toInt() ?: 1
+            calls += page
+            JSONObject("""{"data":{"Page":{"pageInfo":{"hasNextPage":${page == 1}},"media":[{"id":${100 + page}}]}}}""")
+        })
+        assertEquals(101, repo.discover().single().id)
+        assertTrue(repo.hasNextPage("", false, 1))
+        assertEquals(102, repo.discover(page = 2).single().id)
+        assertFalse(repo.hasNextPage("", false, 2))
+        assertEquals(listOf(1, 2), calls)
+    }
+
     @Test fun duplicateInFlightManifestChecksUseOneHttpProbe() = runTest {
         StreamRanking.invalidate()
         val stream = StreamInfo("https://cdn.example.com/dedup.m3u8", "https://example.com/", "https://example.com", "test")
