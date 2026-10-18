@@ -137,11 +137,24 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, store: WatchSt
     onCheckUpdates: () -> Unit, searchMode: Boolean = false, onBack: () -> Unit = {}) {
     var query by rememberSaveable { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf("Тренды") }
-    var anime by remember(query, sort, searchMode) { mutableStateOf(repo.memoryDiscover(query, sort == "Популярное")) }
-    var nextPage by remember(query, sort, searchMode) { mutableIntStateOf(1) }
-    var canLoadMore by remember(query, sort, searchMode) { mutableStateOf(false) }
-    var loadingMore by remember(query, sort, searchMode) { mutableStateOf(false) }
-    var moreError by remember(query, sort, searchMode) { mutableStateOf(false) }
+    var genreFilter by rememberSaveable { mutableStateOf("Все жанры") }
+    var yearFilter by rememberSaveable { mutableStateOf("Все годы") }
+    var statusFilter by rememberSaveable { mutableStateOf("Любой статус") }
+    val genre = genreFilter.takeUnless { it == "Все жанры" }
+    val year = yearFilter.toIntOrNull()
+    val status = when (statusFilter) {
+        "Выходит" -> "RELEASING"
+        "Завершено" -> "FINISHED"
+        "Ожидается" -> "NOT_YET_RELEASED"
+        else -> null
+    }
+    var anime by remember(query, sort, searchMode, genre, year, status) {
+        mutableStateOf(repo.memoryDiscover(query, sort == "Популярное", genre = genre, year = year, status = status))
+    }
+    var nextPage by remember(query, sort, searchMode, genre, year, status) { mutableIntStateOf(1) }
+    var canLoadMore by remember(query, sort, searchMode, genre, year, status) { mutableStateOf(false) }
+    var loadingMore by remember(query, sort, searchMode, genre, year, status) { mutableStateOf(false) }
+    var moreError by remember(query, sort, searchMode, genre, year, status) { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     var pending by remember { mutableStateOf(!searchMode) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -151,8 +164,8 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, store: WatchSt
     val requester = remember { FocusRequester() }
     val open: (Anime) -> Unit = { focus.clearFocus(); onOpen(it) }
     LaunchedEffect(searchMode) { if (searchMode) requester.requestFocus() }
-    LaunchedEffect(query, sort) { gridState.scrollToItem(0) }
-    LaunchedEffect(query, sort, refresh) {
+    LaunchedEffect(query, sort, genre, year, status) { gridState.scrollToItem(0) }
+    LaunchedEffect(query, sort, refresh, genre, year, status) {
         error = null
         val force = refresh != appliedRefresh
         appliedRefresh = refresh
@@ -160,25 +173,27 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, store: WatchSt
         moreError = false
         if (searchMode && query.isBlank()) { anime = emptyList(); pending = false; return@LaunchedEffect }
         pending = true
-        anime = repo.memoryDiscover(query, sort == "Популярное")
+        anime = repo.memoryDiscover(query, sort == "Популярное", genre = genre, year = year, status = status)
         if (query.isNotBlank()) delay(300)
-        if (anime.isEmpty()) anime = repo.cachedDiscover(query, sort == "Популярное")
+        if (anime.isEmpty()) anime = repo.cachedDiscover(query, sort == "Популярное", genre = genre, year = year, status = status)
         try {
-            anime = repo.discover(query.trim(), popular = sort == "Популярное", forceRefresh = force)
-            canLoadMore = repo.hasNextPage(query, sort == "Популярное", 1)
+            anime = repo.discover(query.trim(), popular = sort == "Популярное", forceRefresh = force,
+                genre = genre, year = year, status = status)
+            canLoadMore = repo.hasNextPage(query, sort == "Популярное", 1, genre, year, status)
         }
         catch (cancel: CancellationException) { throw cancel }
         catch (e: Exception) { error = if (anime.isEmpty()) "Каталог недоступен: ${e.message}"
             else "Сохранённый каталог · обновление недоступно" }
         finally { pending = false }
     }
-    LaunchedEffect(nextPage, query, sort) {
+    LaunchedEffect(nextPage, query, sort, genre, year, status) {
         if (nextPage <= 1) return@LaunchedEffect
         loadingMore = true; moreError = false
         try {
-            val more = repo.discover(query.trim(), popular = sort == "Популярное", page = nextPage)
+            val more = repo.discover(query.trim(), popular = sort == "Популярное", page = nextPage,
+                genre = genre, year = year, status = status)
             anime = (anime + more).distinctBy { it.id }
-            canLoadMore = more.isNotEmpty() && repo.hasNextPage(query, sort == "Популярное", nextPage)
+            canLoadMore = more.isNotEmpty() && repo.hasNextPage(query, sort == "Популярное", nextPage, genre, year, status)
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { moreError = true; canLoadMore = false }
         finally { loadingMore = false }
@@ -204,6 +219,46 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, store: WatchSt
                     shape = RoundedCornerShape(8.dp), border = null,
                     colors = FilterChipDefaults.filterChipColors(containerColor = SurfaceOne, labelColor = Color.White,
                         selectedContainerColor = Color.White, selectedLabelColor = PageBg))
+            }
+        }
+        if (!searchMode) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val genres = listOf("Все жанры", "Action", "Adventure", "Comedy", "Drama", "Fantasy", "Romance", "Sci-Fi")
+            val genreLabels = mapOf("Action" to "Экшен", "Adventure" to "Приключения",
+                "Comedy" to "Комедия", "Drama" to "Драма", "Fantasy" to "Фэнтези",
+                "Romance" to "Романтика", "Sci-Fi" to "Фантастика")
+            var genreMenu by remember { mutableStateOf(false) }
+            var yearMenu by remember { mutableStateOf(false) }
+            var statusMenu by remember { mutableStateOf(false) }
+            Box {
+                FilterChip(selected = genre != null, onClick = { genreMenu = true },
+                    label = { Text(genreLabels[genreFilter] ?: genreFilter) }, shape = RoundedCornerShape(8.dp))
+                DropdownMenu(expanded = genreMenu, onDismissRequest = { genreMenu = false }) {
+                    genres.forEach { value -> DropdownMenuItem(
+                        text = { Text(genreLabels[value] ?: value) },
+                        onClick = { genreFilter = value; genreMenu = false }) }
+                }
+            }
+            Box {
+                FilterChip(selected = year != null, onClick = { yearMenu = true },
+                    label = { Text(yearFilter) }, shape = RoundedCornerShape(8.dp))
+                DropdownMenu(expanded = yearMenu, onDismissRequest = { yearMenu = false }) {
+                    (listOf("Все годы") + (2027 downTo 2022).map { it.toString() }).forEach { value ->
+                        DropdownMenuItem(text = { Text(value) },
+                            onClick = { yearFilter = value; yearMenu = false })
+                    }
+                }
+            }
+            Box {
+                FilterChip(selected = status != null, onClick = { statusMenu = true },
+                    label = { Text(statusFilter) }, shape = RoundedCornerShape(8.dp))
+                DropdownMenu(expanded = statusMenu, onDismissRequest = { statusMenu = false }) {
+                    listOf("Любой статус", "Выходит", "Завершено", "Ожидается").forEach { value ->
+                        DropdownMenuItem(text = { Text(value) },
+                            onClick = { statusFilter = value; statusMenu = false })
+                    }
+                }
             }
         }
         if (pending && anime.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Accent, trackColor = SurfaceTwo)
@@ -235,7 +290,7 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, store: WatchSt
                 RetrySection("Не удалось загрузить следующую страницу") { moreError = false; canLoadMore = true }
             }
             if (!pending && !loadingMore && canLoadMore && anime.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                LaunchedEffect(query, sort, nextPage) { canLoadMore = false; nextPage++ }
+                LaunchedEffect(query, sort, genre, year, status, nextPage) { canLoadMore = false; nextPage++ }
                 LoadingSection("Следующая страница…")
             }
         }

@@ -25,25 +25,50 @@ private val ANILIST_MEDIA_FIELDS = """
  * GraphQL rejects unused variable declarations with HTTP 400.
  * Homepage queries must NOT declare $search; only search queries declare and send it.
  */
-internal fun buildAniListDiscoverPayload(search: String, popular: Boolean, page: Int = 1): JSONObject {
+internal fun buildAniListDiscoverPayload(search: String, popular: Boolean, page: Int = 1,
+    genre: String? = null, year: Int? = null, status: String? = null): JSONObject {
     require(page in 1..500) { "Invalid page" }
     val term = search.trim()
-    val searching = term.isNotEmpty()
-    val operation = if (searching) "query (\$search: String)" else "query"
-    val sorting = if (searching) "SEARCH_MATCH" else if (popular) "POPULARITY_DESC" else "TRENDING_DESC"
-    val searchArgument = if (searching) "search: \$search, " else ""
+    val declarations = mutableListOf<String>()
+    val args = mutableListOf<String>()
+    val variables = JSONObject()
+    if (term.isNotEmpty()) {
+        declarations += "\$search: String"
+        args += "search: \$search"
+        variables.put("search", term)
+    }
+    if (!genre.isNullOrBlank()) {
+        declarations += "\$genre: String"
+        args += "genre: \$genre"
+        variables.put("genre", genre)
+    }
+    if (year != null) {
+        declarations += "\$year: Int"
+        args += "seasonYear: \$year"
+        variables.put("year", year)
+    }
+    if (!status.isNullOrBlank()) {
+        declarations += "\$status: MediaStatus"
+        args += "status: \$status"
+        variables.put("status", status)
+    }
+    val operation = if (declarations.isEmpty()) "query" else "query (${declarations.joinToString(", ")})"
+    val sorting = if (term.isNotEmpty()) "SEARCH_MATCH" else if (popular) "POPULARITY_DESC" else "TRENDING_DESC"
+    args += "type: ANIME"
+    args += "isAdult: false"
+    args += "sort: $sorting"
     val query = """
         $operation {
           Page(page: $page, perPage: 24) {
             pageInfo { hasNextPage }
-            media(type: ANIME, isAdult: false, ${searchArgument}sort: $sorting) {
+            media(${args.joinToString(", ")}) {
               $ANILIST_CARD_FIELDS
             }
           }
         }
     """.trimIndent()
     return JSONObject().put("query", query).apply {
-        if (searching) put("variables", JSONObject().put("search", term))
+        if (variables.length() > 0) put("variables", variables)
     }
 }
 
@@ -60,18 +85,23 @@ class AniListRepository(
     private val detailLocks = Array(32) { Mutex() }
     private val cardCache = ConcurrentHashMap<Int, Pair<Long, Anime>>()
     private val morePages = ConcurrentHashMap<String, Boolean>()
-    private fun key(search: String, popular: Boolean, page: Int = 1) =
-        "${search.trim().lowercase(Locale.ROOT)}:${search.isBlank() && popular}:$page"
-    fun hasNextPage(search: String, popular: Boolean, page: Int): Boolean = morePages[key(search, popular, page)] == true
+    private fun key(search: String, popular: Boolean, page: Int = 1,
+        genre: String? = null, year: Int? = null, status: String? = null) =
+        "${search.trim().lowercase(Locale.ROOT)}:${search.isBlank() && popular}:$page:${genre.orEmpty()}:$year:${status.orEmpty()}"
+    fun hasNextPage(search: String, popular: Boolean, page: Int,
+        genre: String? = null, year: Int? = null, status: String? = null): Boolean =
+        morePages[key(search, popular, page, genre, year, status)] == true
     private fun diskFile(popular: Boolean) = cacheDir?.resolve("anilist-${if (popular) "popular" else "trending"}.json")
 
-    fun memoryDiscover(search: String, popular: Boolean, page: Int = 1): List<Anime> =
-        discoverCache[key(search, popular, page)]?.items.orEmpty()
+    fun memoryDiscover(search: String, popular: Boolean, page: Int = 1,
+        genre: String? = null, year: Int? = null, status: String? = null): List<Anime> =
+        discoverCache[key(search, popular, page, genre, year, status)]?.items.orEmpty()
 
     /** A previous catalog appears before the network request, including offline starts. */
-    suspend fun cachedDiscover(search: String, popular: Boolean): List<Anime> {
-        discoverCache[key(search, popular)]?.let { return it.items }
-        if (search.isNotBlank()) return emptyList()
+    suspend fun cachedDiscover(search: String, popular: Boolean,
+        genre: String? = null, year: Int? = null, status: String? = null): List<Anime> {
+        discoverCache[key(search, popular, 1, genre, year, status)]?.let { return it.items }
+        if (search.isNotBlank() || genre != null || year != null || status != null) return emptyList()
         return withContext(Dispatchers.IO) {
             runCatching {
                 val file = diskFile(popular) ?: return@withContext emptyList()
@@ -86,11 +116,12 @@ class AniListRepository(
         }
     }
 
-    suspend fun discover(search: String = "", popular: Boolean = false, forceRefresh: Boolean = false, page: Int = 1): List<Anime> {
-        val key = key(search, popular, page)
+    suspend fun discover(search: String = "", popular: Boolean = false, forceRefresh: Boolean = false,
+        page: Int = 1, genre: String? = null, year: Int? = null, status: String? = null): List<Anime> {
+        val key = key(search, popular, page, genre, year, status)
         return discoverLocks[(key.hashCode() and Int.MAX_VALUE) % discoverLocks.size].withLock {
         if (!forceRefresh) discoverCache[key]?.takeIf { it.until > System.currentTimeMillis() }?.let { return@withLock it.items }
-        val response = request(buildAniListDiscoverPayload(search, popular, page))
+        val response = request(buildAniListDiscoverPayload(search, popular, page, genre, year, status))
         failOnGraphqlErrors(response)
         val pageData = response.getJSONObject("data").getJSONObject("Page")
         val media = pageData.getJSONArray("media")
@@ -98,7 +129,7 @@ class AniListRepository(
         if (discoverCache.size >= 48) discoverCache.clear()
         discoverCache[key] = Cache(System.currentTimeMillis() + 90_000, items)
         morePages[key] = pageData.optJSONObject("pageInfo")?.optBoolean("hasNextPage") ?: (items.size == 24)
-        if (page == 1 && search.isBlank()) withContext(Dispatchers.IO) {
+        if (page == 1 && search.isBlank() && genre == null && year == null && status == null) withContext(Dispatchers.IO) {
             runCatching {
                 diskFile(popular)?.let { file ->
                     file.parentFile?.mkdirs()
