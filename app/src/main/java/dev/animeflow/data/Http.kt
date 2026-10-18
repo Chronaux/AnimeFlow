@@ -1,103 +1,109 @@
 package dev.animeflow.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
 
-/** No WebView, cookies, Cloudflare solvers, or DRM circumvention. */
+/** Coroutine cancellation closes both pending requests and an in-flight response body. */
+internal suspend fun <T> Call.readCancellable(read: (Response) -> T): T =
+    suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val value = response.use(read)
+                    continuation.resumeWith(Result.success(value))
+                } catch (e: Exception) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
+            }
+        })
+    }
+
 internal object Http {
     private val client = OkHttpClient.Builder()
-        .followRedirects(true)
         .connectTimeout(7, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .callTimeout(18, TimeUnit.SECONDS)
         .build()
-
+    val playbackClient: OkHttpClient = client.newBuilder()
+        .callTimeout(0, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
     private val probeClient = client.newBuilder()
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(3, TimeUnit.SECONDS)
-        .callTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(4, TimeUnit.SECONDS)
         .build()
 
-    /**
-     * Measure a small HLS manifest request from the phone's own network, and
-     * verify that the endpoint responds with an HLS playlist. No segments are downloaded.
-     */
-    suspend fun hlsManifestLatency(stream: StreamInfo): Long? = withContext(Dispatchers.IO) {
-        // Some CDNs reject byte-range requests for manifests. Read the first
-        // playlist line of a regular GET, then close immediately (no segments).
+    suspend fun hlsManifestLatency(stream: StreamInfo): Long? {
         val request = Request.Builder().url(stream.url)
             .header("User-Agent", "Mozilla/5.0 (Android; AnimeFlow)")
-            .header("Accept", "application/vnd.apple.mpegurl,application/x-mpegURL,*/*")
-            .header("Referer", stream.referer)
-            .header("Origin", stream.origin)
-            .build()
+            .header("Referer", stream.referer).header("Origin", stream.origin).build()
         val started = System.nanoTime()
-        probeClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return@withContext null
-            val source = response.body?.source() ?: return@withContext null
-            if (!source.request(7)) return@withContext null
-            val header = source.buffer.clone().readUtf8(
-                minOf(source.buffer.size, 16L)
-            ).trimStart('\uFEFF')
-            val compatible = if (stream.format == "dash")
-                header.startsWith("<?xml") || header.startsWith("<MPD")
-            else header.startsWith("#EXTM3U")
-            if (!compatible) return@withContext null
+        return probeClient.newCall(request).readCancellable { response ->
+            if (!response.isSuccessful) return@readCancellable null
+            val source = response.body?.source() ?: return@readCancellable null
+            // Read at most 4 KiB; never download segments during discovery.
+            val buffer = okio.Buffer()
+            while (buffer.size < 4096) {
+                val read = source.read(buffer, 4096 - buffer.size)
+                if (read == -1L) break
+                if (ManifestFormat.matches(buffer.clone().readUtf8(), stream.format)) break
+            }
+            val header = buffer.readUtf8()
+            if (!ManifestFormat.matches(header, stream.format)) return@readCancellable null
             (System.nanoTime() - started) / 1_000_000
         }
     }
 
-    suspend fun jsonGet(url: String): JSONObject = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(url).header("User-Agent", "AnimeFlow/0.1 (Android)")
-            .header("Accept", "application/json").build()
-        client.newCall(req).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}: $url")
-            JSONObject(response.body?.string() ?: "{}")
-        }
+    suspend fun jsonGet(url: String): JSONObject = readJson(Request.Builder().url(url).build())
+
+    suspend fun textGet(url: String, referer: String = "https://kaa.lt/"): String = client.newCall(Request.Builder().url(url)
+        .header("User-Agent", "Mozilla/5.0 (Android; AnimeFlow)")
+        .header("Referer", referer).build()).readCancellable { response ->
+        if (!response.isSuccessful) throw IOException("Плеер HTTP ${response.code}")
+        val source = response.body?.source() ?: throw IOException("Пустая страница плеера")
+        source.request(2_000_001)
+        if (source.buffer.size > 2_000_000) throw IOException("Страница плеера слишком большая")
+        source.readUtf8()
     }
 
-    suspend fun textGet(url: String): String = withContext(Dispatchers.IO) {
-        // This is an iframe page: the source site is the legitimate HTTP referer.
-        // The old request omitted it, which can make the player page unreadable
-        // even though the guessed HLS fallback continues to play.
-        val req = Request.Builder().url(url)
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36")
-            .header("Referer", "https://kaa.lt/")
-            .header("Accept", "text/html,application/xhtml+xml")
-            .build()
-        client.newCall(req).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("KAA player HTTP ${response.code}")
-            val body = response.body ?: throw IOException("Плеер вернул пустую страницу")
-            if (body.contentLength() > 2_000_000L) throw IOException("Страница плеера слишком большая")
-            body.string().take(2_000_000)
-        }
-    }
+    suspend fun jsonPost(url: String, body: JSONObject): JSONObject = readJson(
+        Request.Builder().url(url)
+            .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+    )
 
-    suspend fun jsonPost(url: String, body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(url).post(body.toString().toRequestBody("application/json".toMediaType()))
-            .header("Accept", "application/json").header("User-Agent", "Mozilla/5.0 (Android; AnimeFlow/0.1)")
-            .build()
-        client.newCall(req).execute().use { response ->
-            val responseText = response.body?.string().orEmpty()
+    private suspend fun readJson(request: Request): JSONObject = withContext(Dispatchers.IO) {
+        client.newCall(request.newBuilder().header("Accept", "application/json")
+            .header("User-Agent", "AnimeFlow (Android)").build()).readCancellable { response ->
+            val value = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                // AniList returns useful GraphQL validation errors in the HTTP 400 JSON body.
                 val detail = runCatching {
-                    val errors = JSONObject(responseText).optJSONArray("errors")
-                    if (errors != null && errors.length() > 0) {
-                        errors.optJSONObject(0)?.optString("message").orEmpty().take(240)
-                    } else ""
+                    JSONObject(value).optJSONArray("errors")?.optJSONObject(0)
+                        ?.optString("message").orEmpty().take(200)
                 }.getOrDefault("")
-                throw IOException("HTTP ${response.code}: $url" +
-                    if (detail.isBlank()) "" else " — $detail")
+                if (response.code == 429) throw IOException("Лимит запросов. Повторите через ${response.header("Retry-After") ?: "60"} с.")
+                throw IOException("HTTP ${response.code}" + if (detail.isBlank()) "" else " — $detail")
             }
-            JSONObject(responseText.ifBlank { "{}" })
+            JSONObject(value.ifBlank { "{}" })
         }
+    }
+}
+
+internal object ManifestFormat {
+    fun matches(prefix: String, format: String): Boolean {
+        val text = prefix.trimStart('\uFEFF', ' ', '\r', '\n', '\t')
+        return if (format == "dash") Regex("<MPD(?:\\s|>)").containsMatchIn(text)
+        else text.startsWith("#EXTM3U")
     }
 }

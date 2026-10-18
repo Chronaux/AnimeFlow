@@ -13,6 +13,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,10 +43,11 @@ private sealed interface Page {
 @Composable
 fun AnimeFlowApp() {
     val context = LocalContext.current
-    val repo = remember { AniListRepository() }
+    val repo = remember { AniListRepository(context.cacheDir) }
     val kaa = remember { KaaSource() }
     val store = remember { WatchStore(context.applicationContext) }
     var page by remember { mutableStateOf<Page>(Page.Home) }
+    val savedPages = rememberSaveableStateHolder()
     var updateCheckRequest by remember { mutableIntStateOf(0) }
     val goBack = {
         page = when (val p = page) {
@@ -69,15 +73,18 @@ fun AnimeFlowApp() {
         }
     ) { padding ->
         when (val current = page) {
-            Page.Home -> HomePage(Modifier.padding(padding), repo,
-                onOpen = { page = Page.Detail(it) },
-                onCheckUpdates = { updateCheckRequest++ })
+            Page.Home -> savedPages.SaveableStateProvider("home") {
+                HomePage(Modifier.padding(padding), repo,
+                    onOpen = { page = Page.Detail(it) },
+                    onCheckUpdates = { updateCheckRequest++ })
+            }
             Page.Favorites -> FavoritesPage(Modifier.padding(padding), repo, store,
                 onOpen = { page = Page.Detail(it) })
-            is Page.Detail -> DetailPage(Modifier.padding(padding), current.anime, kaa, store,
+            is Page.Detail -> DetailPage(Modifier.padding(padding), current.anime, repo, kaa, store,
                 onBack = goBack, onPlay = { show, ep -> page = Page.Player(current.anime, show, ep) })
             is Page.Player -> PlayerPage(Modifier.padding(padding), current.anime, current.show,
-                current.episode, kaa, store, onBack = goBack)
+                current.episode, kaa, store, onBack = goBack,
+                onEpisodeChange = { next -> page = Page.Player(current.anime, current.show, next) })
         }
     }
     UpdatePromptHost(updateCheckRequest)
@@ -104,17 +111,22 @@ private fun Brand(onCheckUpdates: () -> Unit) {
 @Composable
 private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime) -> Unit,
     onCheckUpdates: () -> Unit) {
-    var query by remember { mutableStateOf("") }
-    var sort by remember { mutableStateOf("Тренды") }
+    var query by rememberSaveable { mutableStateOf("") }
+    var sort by rememberSaveable { mutableStateOf("Тренды") }
     var anime by remember { mutableStateOf<List<Anime>>(emptyList()) }
     var pending by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(query, sort) {
-        delay(if (query.isNotBlank()) 400 else 80)
+    var refresh by remember { mutableIntStateOf(0) }
+    LaunchedEffect(query, sort, refresh) {
         pending = true; error = null
+        anime = emptyList()
+        if (query.isNotBlank()) delay(300)
+        anime = repo.cachedDiscover(query, sort == "Популярное")
         try { anime = repo.discover(query.trim(), popular = sort == "Популярное") }
-        catch (e: Exception) { anime = emptyList(); error = "Каталог недоступен: ${e.message}" }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (e: Exception) { error = if (anime.isEmpty()) "Каталог недоступен: ${e.message}"
+            else "Показан сохранённый каталог. Не удалось обновить данные." }
         finally { pending = false }
     }
     val gridAnime = if (query.isBlank()) anime.drop(1) else anime
@@ -130,7 +142,10 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime
                 Spacer(Modifier.height(24.dp))
                 OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
                     leadingIcon = { Icon(Icons.Default.Search, null) }, modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Название аниме") }, shape = RoundedCornerShape(18.dp),
+                    placeholder = { Text("Название аниме") },
+                    trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Default.Close, "Очистить поиск")
+                    } }, shape = RoundedCornerShape(18.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         unfocusedContainerColor = SurfaceOne,
                         focusedContainerColor = SurfaceOne,
@@ -150,8 +165,9 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime
                 }
             }
         }
-        if (pending) item { LoadingSection("Загружаем аниме...") }
-        error?.let { message -> item { ErrorSection(message) } }
+        if (pending && anime.isEmpty()) item { CatalogSkeleton() }
+        else if (pending) item { LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) }
+        error?.let { message -> item { RetrySection(message) { refresh++ } } }
         if (!pending && error == null && anime.isEmpty()) item { ErrorSection("Ничего не найдено") }
         if (query.isBlank() && anime.isNotEmpty()) {
             item { FeaturedAnime(anime.first(), onClick = { onOpen(anime.first()) }) }
@@ -163,7 +179,7 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime
                     modifier = Modifier.padding(start = 20.dp, top = 28.dp, bottom = 16.dp),
                     fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             }
-            items(gridAnime.chunked(2)) { row ->
+            items(gridAnime.chunked(2), key = { row -> row.first().id }) { row ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { item -> AnimeTile(item, Modifier.weight(1f), onClick = { onOpen(item) }) }
@@ -217,8 +233,8 @@ private fun AnimeTile(anime: Anime, modifier: Modifier, onClick: () -> Unit) {
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text(anime.title, fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 2,
-            minLines = 2, lineHeight = 17.sp, overflow = TextOverflow.Ellipsis)
+        Text(anime.title, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 2,
+            minLines = 2, lineHeight = 19.sp, overflow = TextOverflow.Ellipsis)
         val facts = listOfNotNull(anime.year?.toString(), anime.episodes?.let { "$it сер." })
         if (facts.isNotEmpty()) Text(facts.joinToString(" · "),
             color = Muted, fontSize = 11.sp)
@@ -230,16 +246,21 @@ private fun FavoritesPage(modifier: Modifier, repo: AniListRepository, store: Wa
     onOpen: (Anime) -> Unit) {
     var anime by remember { mutableStateOf<List<Anime>>(emptyList()) }
     var pending by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
-        pending = true
-        anime = store.favorites().sorted().mapNotNull { id -> runCatching { repo.byId(id) }.getOrNull() }
-        pending = false
+    var error by remember { mutableStateOf<String?>(null) }
+    var retry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(retry) {
+        pending = true; error = null
+        try { anime = repo.byIds(store.favorites().sorted()) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (e: Exception) { error = "Не удалось загрузить избранное: ${e.message}" }
+        finally { pending = false }
     }
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 18.dp)) {
         item { Text("Избранное", fontSize = 28.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(vertical = 26.dp)) }
         if (pending) item { LoadingSection("Загружаем сохранённые тайтлы...") }
-        if (!pending && anime.isEmpty()) item { ErrorSection("Пока пусто. Открой аниме и нажми на закладку.") }
+        error?.let { message -> item { RetrySection(message) { retry++ } } }
+        if (!pending && error == null && anime.isEmpty()) item { ErrorSection("Пока пусто. Открой аниме и нажми на закладку.") }
         items(anime) { item ->
             Row(Modifier.fillMaxWidth().clickable { onOpen(item) }.padding(vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -258,7 +279,7 @@ private fun FavoritesPage(modifier: Modifier, repo: AniListRepository, store: Wa
 }
 
 @Composable
-private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, store: WatchStore,
+private fun DetailPage(modifier: Modifier, anime: Anime, repo: AniListRepository, source: KaaSource, store: WatchStore,
     onBack: () -> Unit, onPlay: (KaaShow, Episode) -> Unit) {
     var candidates by remember(anime.id) { mutableStateOf<List<KaaShow>>(emptyList()) }
     var selected by remember(anime.id) { mutableStateOf<KaaShow?>(null) }
@@ -267,14 +288,23 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
     var loadingEpisodes by remember(anime.id) { mutableStateOf(false) }
     var sourceError by remember(anime.id) { mutableStateOf<String?>(null) }
     var favorite by remember(anime.id) { mutableStateOf(store.isFavorite(anime.id)) }
+    var details by remember(anime.id) { mutableStateOf(anime) }
+    var retry by remember(anime.id) { mutableIntStateOf(0) }
+    var episodeQuery by rememberSaveable(anime.id) { mutableStateOf("") }
+    var detailsError by remember(anime.id) { mutableStateOf(false) }
+    LaunchedEffect(anime.id, retry) {
+        try { details = repo.byId(anime.id) ?: anime; detailsError = false }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { detailsError = true }
+    }
     var descriptionExpanded by remember(anime.id) { mutableStateOf(false) }
-    val description = remember(anime.id) {
-        anime.synopsis.replace(
+    val description = remember(details.synopsis) {
+        details.synopsis.replace(
             Regex("\\s*\\(Source:\\s*[^)]*\\)\\s*$", RegexOption.IGNORE_CASE), ""
         ).trim()
     }
 
-    LaunchedEffect(anime.id) {
+    LaunchedEffect(anime.id, retry) {
         loadingShows = true
         sourceError = null
         candidates = emptyList()
@@ -282,10 +312,10 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
             source.discoverAvailable(anime) { verified ->
                 candidates = (candidates + verified)
                     .distinctBy { it.provider + ":" + it.slug }
-                    .sortedWith(compareBy<KaaShow> { it.latencyMs ?: Long.MAX_VALUE }
-                        .thenBy { it.provider })
-                // Show first confirmed source immediately; continue checking the rest.
-                loadingShows = false
+                    .sortedWith(compareByDescending<KaaShow> { it.hasEnglishSubs }
+                        .thenBy { it.latencyMs ?: Long.MAX_VALUE })
+                // Keep the viewer's selection stable as more sources arrive.
+                if (selected == null) selected = verified
             }
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
@@ -293,10 +323,11 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
             sourceError = "Не удалось проверить видеосерверы. Попробуйте позднее."
         } finally { loadingShows = false }
     }
-    LaunchedEffect(selected?.provider, selected?.slug) {
+    LaunchedEffect(selected?.provider, selected?.slug, retry) {
         val s = selected ?: return@LaunchedEffect
         loadingEpisodes = true; sourceError = null; episodes = emptyList()
         try { episodes = source.episodes(s) }
+        catch (cancel: CancellationException) { throw cancel }
         catch (e: Exception) { sourceError = "Ошибка загрузки серий: ${e.message}" }
         finally { loadingEpisodes = false }
     }
@@ -353,15 +384,20 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
                         }
                     }
                 }
+                if (detailsError && description.isBlank()) TextButton(onClick = { retry++ }) {
+                    Text("Загрузить описание повторно")
+                }
                 Spacer(Modifier.height(28.dp))
                 Text("Смотреть", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         if (loadingShows) item {
-            LoadingSection("Проверяем доступность видеосерверов...")
+            LoadingSection(if (candidates.isEmpty()) "Ищем доступные потоки..." else "Проверяем остальные источники...")
         }
         if (!loadingShows && candidates.isEmpty()) item {
-            ErrorSection(sourceError ?: "Сейчас нет подтверждённых видеопотоков для этого аниме.")
+            RetrySection(sourceError ?: "Сейчас нет подтверждённых видеопотоков для этого аниме.") {
+                source.invalidate(anime.id); retry++
+            }
         }
         if (candidates.isNotEmpty()) {
             item {
@@ -369,10 +405,13 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
                     color = Muted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                     fontSize = 13.sp)
             }
-            items(candidates) { show ->
+            items(candidates, key = { it.provider + ":" + it.slug }) { show ->
                 val chosen = selected?.slug == show.slug && selected?.provider == show.provider
-                Row(Modifier.fillMaxWidth().clickable { selected = show }
-                    .padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (chosen) Accent.copy(alpha = .12f) else SurfaceOne)
+                    .border(1.dp, if (chosen) Accent.copy(alpha = .5f) else SurfaceTwo, RoundedCornerShape(18.dp))
+                    .clickable { selected = show }.padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(selected = chosen, onClick = { selected = show })
                     Spacer(Modifier.width(5.dp))
                     Column(Modifier.weight(1f)) {
@@ -387,7 +426,7 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
                             color = Muted, fontSize = 11.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                         Text(
-                            show.latencyMs?.let { "Поток проверен · ${it} мс" }
+                            show.latencyMs?.let { "Поток проверен · ${it} мс" + if (show.hasEnglishSubs) " · EN soft-subs" else "" }
                                 ?: "Поток проверен",
                             color = Accent, fontSize = 11.sp
                         )
@@ -397,14 +436,21 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
         }
         if (loadingEpisodes) item { LoadingSection("Получаем серии...") }
         if (!loadingEpisodes && selected != null && episodes.isEmpty()) item {
-            ErrorSection(sourceError ?: "Серии не найдены")
+            RetrySection(sourceError ?: "Серии не найдены") { source.invalidate(anime.id); retry++ }
         }
         if (episodes.isNotEmpty()) {
             item {
                 Text("Серии · ${episodes.size}", fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(start = 20.dp, top = 25.dp, bottom = 10.dp))
             }
-            items(episodes) { ep ->
+            if (episodes.size > 24) item {
+                OutlinedTextField(value = episodeQuery, onValueChange = { episodeQuery = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    placeholder = { Text("Номер или название серии") }, singleLine = true,
+                    shape = RoundedCornerShape(16.dp), leadingIcon = { Icon(Icons.Default.Search, null) })
+            }
+            items(episodes.filter { episodeQuery.isBlank() || it.number.toString().contains(episodeQuery) ||
+                it.title.contains(episodeQuery, true) }, key = { it.slug }) { ep ->
                 Row(Modifier.fillMaxWidth().clickable { selected?.let { onPlay(it, ep) } }
                     .padding(horizontal = 20.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(width = 62.dp, height = 52.dp).clip(RoundedCornerShape(13.dp))
@@ -422,6 +468,30 @@ private fun DetailPage(modifier: Modifier, anime: Anime, source: KaaSource, stor
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CatalogSkeleton() {
+    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Box(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(24.dp)).background(SurfaceOne))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            repeat(2) { Box(Modifier.weight(1f).height(230.dp).clip(RoundedCornerShape(16.dp)).background(SurfaceOne)) }
+        }
+        LoadingSection("Загружаем каталог...")
+    }
+}
+
+@Composable
+private fun RetrySection(message: String, onRetry: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(20.dp)) {
+        Text(message, color = Muted, fontSize = 14.sp)
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = onRetry) {
+            Icon(Icons.Default.Refresh, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Повторить")
         }
     }
 }
@@ -453,3 +523,4 @@ private val genreTranslations = mapOf(
 )
 
 private fun localizedGenre(genre: String): String = genreTranslations[genre] ?: genre
+
