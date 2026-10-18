@@ -39,12 +39,12 @@ import java.io.File
 class PlayerUiTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun screenshot(name: String) {
+    private fun screenshot(name: String, fullWindow: Boolean = false) {
         compose.waitForIdle()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val folder = File(instrumentation.targetContext.getExternalFilesDir(null), "player-ui")
         folder.mkdirs()
-        compose.onRoot().captureToImage().asAndroidBitmap().let { bitmap ->
+        (if (fullWindow) instrumentation.uiAutomation.takeScreenshot() else compose.onRoot().captureToImage().asAndroidBitmap()).let { bitmap ->
             File(folder,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
             bitmap.recycle()
         }
@@ -164,20 +164,27 @@ class PlayerUiTest {
         val store = WatchStore(InstrumentationRegistry.getInstrumentation().targetContext)
         store.save(anime.id,1,0)
         val ready = AtomicBoolean(false)
+        val firstFrame = AtomicBoolean(false)
         val failure = AtomicReference<String?>(null)
         compose.setContent { TestScene {
             Column(Modifier.fillMaxSize().statusBarsPadding()) {
                 EmbeddedPlayer(candidate,anime.id,1,store,listOf(candidate),onSelectServer={},
                     onStreamFailed={_,reason->failure.set(reason)},fullscreen=false,onToggleFullscreen={},
-                    title=anime.title,onBack={},onReady={ready.set(true)})
+                    title=anime.title,onBack={},onReady={ready.set(true)},onFirstFrame={firstFrame.set(true)})
             }
         } }
-        compose.waitUntil(timeoutMillis=45_000) { failure.get()!=null || (ready.get() && store.position(anime.id,1)>1000) }
+        compose.waitUntil(timeoutMillis=45_000) { failure.get()!=null || (ready.get() && firstFrame.get() && store.position(anime.id,1)>1000) }
         assertNull("Playback error",failure.get())
         assertTrue(ready.get())
+        assertTrue("Video must render a real frame",firstFrame.get())
+        compose.onAllNodesWithText("English",substring=true).onFirst().assertExists()
         assertTrue("Playback position must advance",store.position(anime.id,1)>1000)
         compose.onNodeWithTag("player-gesture-surface").performTouchInput { click(Offset(width*.95f,height*.45f)) }
-        screenshot("live-backup-player")
+        screenshot("live-backup-player",fullWindow=true)
+        compose.onNodeWithContentDescription("Настройки плеера").performClick()
+        compose.onNodeWithText("Качество · Авто").performClick()
+        compose.onNodeWithText("Авто · адаптивное").assertIsDisplayed()
+        screenshot("player-quality-sheet",fullWindow=true)
     }
 
 }

@@ -189,13 +189,13 @@ fun PlayerPage(
         val frameModifier = if (fullscreen) Modifier.fillMaxWidth().weight(1f)
             else Modifier.fillMaxWidth().aspectRatio(16f / 9f)
         when {
-            pending -> Box(frameModifier.background(SurfaceOne), contentAlignment = Alignment.Center) {
+            pending -> Box(frameModifier.background(Color.Black), contentAlignment = Alignment.Center) {
                 PlayerLoadingIndicator("Подключаем видеопоток…")
-                PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", onBack,
+                PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", { if (fullscreen) fullscreen = false else onBack() },
                     modifier = Modifier.align(Alignment.TopStart).padding(4.dp))
             }
-            error != null -> Box(frameModifier.background(SurfaceOne), contentAlignment = Alignment.Center) {
-                PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", onBack,
+            error != null -> Box(frameModifier.background(Color.Black), contentAlignment = Alignment.Center) {
+                PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", { if (fullscreen) fullscreen = false else onBack() },
                     modifier = Modifier.align(Alignment.TopStart).padding(4.dp))
                 Column(Modifier.padding(horizontal = 52.dp, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Default.ErrorOutline, null, tint = Accent, modifier = Modifier.size(28.dp))
@@ -220,7 +220,9 @@ fun PlayerPage(
                 },
                 onStreamFailed = { failed, reason -> handlePlaybackFailure(failed, reason) },
                 fullscreen = fullscreen, onToggleFullscreen = { fullscreen = !fullscreen },
-                title = anime.title, onBack = onBack, onReady = { playbackReady = true }
+                title = anime.title, onBack = onBack, onReady = { playbackReady = true },
+                onPreviousEpisode = episodeList.lastOrNull { it.number < episode.number }?.let { previous -> { onEpisodeChange(previous) } },
+                onNextEpisode = episodeList.firstOrNull { it.number > episode.number }?.let { next -> { onEpisodeChange(next) } }
             )
         }
 
@@ -341,12 +343,16 @@ internal fun EmbeddedPlayer(
     onToggleFullscreen: () -> Unit,
     title: String,
     onBack: () -> Unit,
-    onReady: () -> Unit
+    onReady: () -> Unit,
+    onPreviousEpisode: (() -> Unit)? = null,
+    onNextEpisode: (() -> Unit)? = null,
+    onFirstFrame: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var playbackError by remember(stream.url) { mutableStateOf<String?>(null) }
     val latestFailure by rememberUpdatedState(onStreamFailed)
     val latestReady by rememberUpdatedState(onReady)
+    val latestFirstFrame by rememberUpdatedState(onFirstFrame)
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val subtitleConfigs = remember(stream.subtitles) {
@@ -452,6 +458,7 @@ internal fun EmbeddedPlayer(
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+            override fun onRenderedFirstFrame() { latestFirstFrame() }
             override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) { playWhenReady = ready }
             override fun onPlayerError(error: PlaybackException) {
                 playbackError = "Ошибка воспроизведения: ${error.errorCodeName}"
@@ -583,6 +590,7 @@ internal fun EmbeddedPlayer(
                 },
                 onToggleFullscreen = onToggleFullscreen, onInteraction = interact,
                 title = title, onBack = { if (fullscreen) onToggleFullscreen() else onBack() },
+                onPreviousEpisode = onPreviousEpisode, onNextEpisode = onNextEpisode,
                 onScrubbing = { scrubbing = it },
                 settings = {
             Box {
@@ -611,7 +619,7 @@ internal fun EmbeddedPlayer(
                     )
                     DropdownMenuItem(
                         text = { Text("Субтитры · " +
-                            if (textDisabled) "Выкл." else if (subtitles.isNotEmpty()) "Доступны" else "Не найдены") },
+                            if (stream.hardSub) "Встроенные в видео" else if (textDisabled) "Выкл." else if (subtitles.isNotEmpty()) "Доступны" else "Не найдены") },
                         leadingIcon = { Icon(Icons.Default.Subtitles, null) },
                         onClick = { settingsSection = "subs" }
                     )
@@ -666,8 +674,15 @@ internal fun EmbeddedPlayer(
                             }
                         }
                         "subs" -> {
+                            if (stream.hardSub) {
+                                Text("Субтитры встроены в видео. Для выбора дорожки переключитесь на сервер с soft-subs.",
+                                    Modifier.padding(horizontal = 20.dp, vertical = 12.dp), color = Muted, fontSize = 13.sp)
+                                TextButton(onClick = { settingsSection = "servers" }, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                    Text("Выбрать сервер")
+                                }
+                            }
                             DropdownMenuItem(
-                                text = { Text("Выкл.") },
+                                text = { Text("Выкл.") }, enabled = !stream.hardSub,
                                 trailingIcon = {
                                     if (textDisabled) Icon(Icons.Default.Check, null)
                                 },

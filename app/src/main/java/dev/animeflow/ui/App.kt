@@ -149,7 +149,7 @@ private fun HomePage(modifier: Modifier, repo: AniListRepository, onOpen: (Anime
         if (searchMode && query.isBlank()) { anime = emptyList(); pending = false; return@LaunchedEffect }
         pending = true
         anime = repo.memoryDiscover(query, sort == "Популярное")
-        if (query.isNotBlank()) delay(250)
+        if (query.isNotBlank()) delay(300)
         if (anime.isEmpty()) anime = repo.cachedDiscover(query, sort == "Популярное")
         try { anime = repo.discover(query.trim(), popular = sort == "Популярное", forceRefresh = force) }
         catch (cancel: CancellationException) { throw cancel }
@@ -326,7 +326,7 @@ private fun DetailPage(modifier: Modifier, anime: Anime, repo: AniListRepository
         finally { loadingEpisodes = false }
     }
     val resumeEpisode = episodes.firstOrNull { it.number == store.episode(anime.id) && store.position(anime.id, it.number) > 0 }
-        ?: episodes.firstOrNull()
+        ?: episodes.firstOrNull { it.number > store.episode(anime.id) } ?: episodes.firstOrNull()
     val play: (Episode) -> Unit = { ep -> focus.clearFocus(); selected?.let { onPlay(details, it, ep) } }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
@@ -437,12 +437,19 @@ private fun DetailPage(modifier: Modifier, anime: Anime, repo: AniListRepository
 
 @Composable
 private fun CatalogSkeleton() {
-    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Box(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(24.dp)).background(SurfaceOne))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            repeat(2) { Box(Modifier.weight(1f).height(230.dp).clip(RoundedCornerShape(16.dp)).background(SurfaceOne)) }
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        repeat(2) {
+            Column {
+                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(SurfaceOne))
+                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.size(38.dp).background(SurfaceTwo, CircleShape))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.fillMaxWidth(.85f).height(14.dp).background(SurfaceOne, RoundedCornerShape(4.dp)))
+                        Box(Modifier.fillMaxWidth(.6f).height(11.dp).background(SurfaceOne, RoundedCornerShape(4.dp)))
+                    }
+                }
+            }
         }
-        LoadingSection("Загружаем каталог...")
     }
 }
 

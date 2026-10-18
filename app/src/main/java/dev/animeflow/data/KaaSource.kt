@@ -25,6 +25,7 @@ class KaaSource {
     private val searchCache = ConcurrentHashMap<Int, CacheEntry<List<KaaShow>>>()
     private val episodesCache = ConcurrentHashMap<String, CacheEntry<List<Episode>>>()
     private val verifiedCache = ConcurrentHashMap<String, CacheEntry<List<StreamInfo>>>()
+    private val extractionComplete = ConcurrentHashMap<String, Long>()
     private val pageCache = ConcurrentHashMap<String, CacheEntry<JSONObject>>()
     private val pageLocks = Array(32) { Mutex() }
     private val episodeLocks = Array(32) { Mutex() }
@@ -42,6 +43,7 @@ class KaaSource {
         searchCache.remove(animeId)
         discoveryCache.remove(animeId)
         verifiedCache.clear()
+        extractionComplete.clear()
         episodesCache.clear()
         pageCache.clear()
         alternate.invalidate(animeId)
@@ -331,6 +333,7 @@ class KaaSource {
     fun reject(show: KaaShow, episode: Episode, stream: StreamInfo) {
         StreamRanking.invalidate(stream)
         val key = streamKey(show, episode)
+        extractionComplete.remove(key)
         verifiedCache.computeIfPresent(key) { _, old -> old.copy(data = old.data.filterNot { it.url == stream.url }) }
     }
 
@@ -359,10 +362,22 @@ class KaaSource {
     suspend fun streams(show: KaaShow, episode: Episode,
         onCandidates: suspend (List<StreamInfo>) -> Unit = {}): List<StreamInfo> {
         if (verifiedCache.size > 128) verifiedCache.clear()
-        cached(verifiedCache[streamKey(show, episode)])?.takeIf { it.isNotEmpty() }?.let { onCandidates(it); return it }
-        if (show.provider == "anipm") return anipm.streams(show, episode, onCandidates)
-        if (show.provider == "dunya") return dunya.streams(show, episode).also { onCandidates(it) }
-        if (show.provider != "kaa") return alternate.streams(show, episode).also { onCandidates(it) }
+        val key = streamKey(show, episode)
+        val previous = cached(verifiedCache[key]).orEmpty()
+        if (previous.isNotEmpty()) {
+            onCandidates(previous)
+            if ((extractionComplete[key] ?: 0) > System.currentTimeMillis()) return previous
+            // A details-screen check may have been cancelled after its first result.
+            // Keep that instant start, then finish collecting the remaining backups.
+        }
+        fun complete(candidates: List<StreamInfo>): List<StreamInfo> {
+            if (extractionComplete.size > 128) extractionComplete.clear()
+            extractionComplete[key] = System.currentTimeMillis() + 90_000
+            return StreamRanking.rank(previous + candidates)
+        }
+        if (show.provider == "anipm") return complete(anipm.streams(show, episode, onCandidates))
+        if (show.provider == "dunya") return complete(dunya.streams(show, episode).also { onCandidates(it) })
+        if (show.provider != "kaa") return complete(alternate.streams(show, episode).also { onCandidates(it) })
         val data = Http.jsonGet("$base/api/show/${safeSegment(show.slug)}/episode/${safeSegment(episode.slug)}")
         val servers = data.optJSONArray("servers") ?: JSONArray()
         val inputs = (0 until minOf(servers.length(), 12)).mapNotNull { i ->
@@ -419,7 +434,7 @@ class KaaSource {
             }.awaitAll()
         }.filterNotNull()
         if (results.isEmpty()) error("Видеосерверы недоступны")
-        return StreamRanking.rank(results)
+        return complete(results)
     }
 
     suspend fun stream(show: KaaShow, episode: Episode): StreamInfo =

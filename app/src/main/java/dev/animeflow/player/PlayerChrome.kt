@@ -46,6 +46,9 @@ internal fun seekPosition(fraction: Float, durationMs: Long): Long =
     if (!fraction.isFinite() || durationMs <= 0) 0
     else (fraction.coerceIn(0f, 1f).toDouble() * durationMs).toLong().coerceIn(0, durationMs)
 
+internal fun seekFraction(x: Float, width: Float, inset: Float): Float =
+    if (!x.isFinite() || width <= 2 * inset) 0f else ((x - inset) / (width - 2 * inset)).coerceIn(0f, 1f)
+
 @Composable
 internal fun PlayerLoadingIndicator(label: String, modifier: Modifier = Modifier) {
     Row(modifier.background(Color.Black.copy(alpha = .72f), RoundedCornerShape(16.dp))
@@ -72,7 +75,8 @@ internal fun PlayerChrome(
     onPlayPause: () -> Unit, onSeek: (Long) -> Unit, onSkip: (Long) -> Unit,
     onToggleFullscreen: () -> Unit, onInteraction: () -> Unit, onScrubbing: (Boolean) -> Unit,
     settings: @Composable () -> Unit, modifier: Modifier = Modifier,
-    title: String = "", onBack: (() -> Unit)? = null
+    title: String = "", onBack: (() -> Unit)? = null,
+    onPreviousEpisode: (() -> Unit)? = null, onNextEpisode: (() -> Unit)? = null
 ) {
     var scrubFraction by remember(state.durationMs) { mutableStateOf<Float?>(null) }
     val position = scrubFraction?.let { seekPosition(it, state.durationMs) } ?: state.positionMs
@@ -81,6 +85,7 @@ internal fun PlayerChrome(
     val buffered = if (state.durationMs > 0)
         (state.bufferedPositionMs.toDouble() / state.durationMs).toFloat().coerceIn(0f, 1f) else 0f
     val seekEnabled = state.canSeek && state.durationMs > 0
+    val episodeNavigation = onPreviousEpisode != null || onNextEpisode != null
     val latestSeek by rememberUpdatedState(onSeek)
     val latestInteraction by rememberUpdatedState(onInteraction)
     val latestScrubbing by rememberUpdatedState(onScrubbing)
@@ -98,8 +103,10 @@ internal fun PlayerChrome(
         }
         Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (fullscreen) 48.dp else 32.dp)) {
-            PlayerIconButton(Icons.Default.Replay10, "Назад на 10 секунд",
-                { onInteraction(); onSkip(-10_000) }, seekEnabled)
+            PlayerIconButton(if (episodeNavigation) Icons.Default.SkipPrevious else Icons.Default.Replay10,
+                if (episodeNavigation) "Предыдущая серия в плеере" else "Назад на 10 секунд",
+                { onInteraction(); if (episodeNavigation) onPreviousEpisode?.invoke() else onSkip(-10_000) },
+                if (episodeNavigation) onPreviousEpisode != null else seekEnabled)
             IconButton(onClick = { onInteraction(); onPlayPause() },
                 modifier = Modifier.size(if (fullscreen) 72.dp else 60.dp)
                     .background(Color.Black.copy(alpha = .4f), CircleShape)) {
@@ -109,8 +116,10 @@ internal fun PlayerChrome(
                     if (state.ended) "Смотреть сначала" else if (state.playing) "Пауза" else "Воспроизвести",
                     tint = Color.White, modifier = Modifier.size(if (fullscreen) 42.dp else 36.dp))
             }
-            PlayerIconButton(Icons.Default.Forward10, "Вперёд на 10 секунд",
-                { onInteraction(); onSkip(10_000) }, seekEnabled)
+            PlayerIconButton(if (episodeNavigation) Icons.Default.SkipNext else Icons.Default.Forward10,
+                if (episodeNavigation) "Следующая серия в плеере" else "Вперёд на 10 секунд",
+                { onInteraction(); if (episodeNavigation) onNextEpisode?.invoke() else onSkip(10_000) },
+                if (episodeNavigation) onNextEpisode != null else seekEnabled)
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
@@ -134,13 +143,13 @@ internal fun PlayerChrome(
                     }
                 }.pointerInput(state.durationMs, seekEnabled) {
                     if (seekEnabled) detectTapGestures { point ->
-                        latestSeek(seekPosition(point.x / size.width.coerceAtLeast(1), state.durationMs))
+                        latestSeek(seekPosition(seekFraction(point.x, size.width.toFloat(), 6.dp.toPx()), state.durationMs))
                         latestInteraction()
                     }
                 }.pointerInput(state.durationMs, seekEnabled) {
                     if (seekEnabled) detectDragGestures(
                         onDragStart = { point ->
-                            scrubFraction = (point.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            scrubFraction = seekFraction(point.x, size.width.toFloat(), 6.dp.toPx())
                             latestScrubbing(true); latestInteraction()
                         }, onDragEnd = {
                             scrubFraction?.let { latestSeek(seekPosition(it, state.durationMs)) }
@@ -148,7 +157,7 @@ internal fun PlayerChrome(
                         }, onDragCancel = { scrubFraction = null; latestScrubbing(false) }
                     ) { change, _ ->
                         change.consume()
-                        scrubFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        scrubFraction = seekFraction(change.position.x, size.width.toFloat(), 6.dp.toPx())
                     }
                 }) {
                 val inset = 6.dp.toPx()
@@ -179,6 +188,9 @@ internal fun PlayerGestureSurface(canSeek: Boolean, onTap: () -> Unit, onSkip: (
     Box(modifier.testTag("player-gesture-surface").semantics {
         contentDescription = "Область видео"
         onClick(label = "Показать управление") { tap(); true }
+        if (canSeek) customActions = listOf(
+            CustomAccessibilityAction("Назад на 10 секунд") { skip(-10_000); true },
+            CustomAccessibilityAction("Вперёд на 10 секунд") { skip(10_000); true })
     }.pointerInput(canSeek) {
         detectTapGestures(onTap = { tap() }, onDoubleTap = { point ->
             if (canSeek) {
