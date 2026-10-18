@@ -9,8 +9,11 @@ import androidx.activity.compose.BackHandler
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -45,6 +48,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import dev.animeflow.data.*
+import dev.animeflow.ui.Accent
 import dev.animeflow.ui.Muted
 import dev.animeflow.ui.PageBg
 import dev.animeflow.ui.SurfaceOne
@@ -76,10 +80,15 @@ fun PlayerPage(
         mutableStateOf<Set<String>>(emptySet())
     }
     var episodeList by remember(show.provider, show.slug) { mutableStateOf<List<Episode>>(emptyList()) }
-    LaunchedEffect(show.provider, show.slug) {
+    var loadingEpisodes by remember(show.provider, show.slug) { mutableStateOf(true) }
+    var episodeError by remember(show.provider, show.slug) { mutableStateOf<String?>(null) }
+    var episodeRetry by remember(show.provider, show.slug) { mutableIntStateOf(0) }
+    LaunchedEffect(show.provider, show.slug, episodeRetry) {
+        loadingEpisodes = true; episodeError = null
         try { episodeList = source.episodes(show) }
         catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { }
+        catch (_: Exception) { episodeError = "Не удалось загрузить список серий." }
+        finally { loadingEpisodes = false }
     }
     val activity = LocalContext.current.findActivity()
     BackHandler(enabled = fullscreen) { fullscreen = false }
@@ -124,7 +133,7 @@ fun PlayerPage(
             launch {
                 try {
                     val direct = source.streams(show, episode)
-                    if (direct.isEmpty()) sourceError = "Источник не предоставил HLS-поток."
+                    if (direct.isEmpty()) sourceError = "Источник не предоставил видеопоток."
                     else accept(direct)
                 } catch (cancel: CancellationException) {
                     throw cancel
@@ -140,7 +149,7 @@ fun PlayerPage(
             }
         }
         if (stream == null) {
-            error = sourceError ?: "Нет доступных HLS-потоков для этой серии."
+            error = sourceError ?: "Нет доступных видеопотоков для этой серии."
         }
         pending = false
     }
@@ -166,35 +175,32 @@ fun PlayerPage(
             Modifier.fillMaxWidth().padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад")
-            }
+            PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", onBack)
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text("Серия ${episode.number}", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                Text(anime.title, color = Muted, fontSize = 12.sp, maxLines = 1)
+                Text(anime.title, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
+        val frameModifier = if (fullscreen) Modifier.fillMaxWidth().weight(1f)
+            else Modifier.fillMaxWidth().aspectRatio(16f / 9f)
         when {
-            pending -> Box(
-                Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(SurfaceOne),
-                contentAlignment = Alignment.Center
-            ) { CircularProgressIndicator() }
-
-            error != null -> {
-                Box(
-                    Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(SurfaceOne),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("Не удалось получить видео", color = Color.White)
-                }
-                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
-                    Text(error.orEmpty(), color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(onClick = { source.invalidate(anime.id); retryAttempt++ }) {
-                        Icon(Icons.Default.Refresh, null)
-                        Spacer(Modifier.width(7.dp))
-                        Text("Повторить попытку")
+            pending -> Box(frameModifier.background(SurfaceOne), contentAlignment = Alignment.Center) {
+                PlayerLoadingIndicator("Подключаем видеопоток…")
+            }
+            error != null -> Box(frameModifier.background(SurfaceOne), contentAlignment = Alignment.Center) {
+                Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.ErrorOutline, null, tint = Accent, modifier = Modifier.size(28.dp))
+                    Spacer(Modifier.height(8.dp))
+                    Text(error.orEmpty(), color = Muted, fontSize = 12.sp, maxLines = 3,
+                        overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(8.dp))
+                    FilledTonalButton(onClick = { source.invalidate(anime.id); retryAttempt++ },
+                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = SurfaceOne,
+                            contentColor = Accent)) {
+                        Icon(Icons.Default.Refresh, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(7.dp)); Text("Повторить")
                     }
                 }
             }
@@ -210,23 +216,14 @@ fun PlayerPage(
             )
         }
 
-        if (!fullscreen) Column(Modifier.weight(1f).verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 23.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                val previous = episodeList.lastOrNull { it.number < episode.number }
-                val next = episodeList.firstOrNull { it.number > episode.number }
-                OutlinedButton(onClick = { previous?.let(onEpisodeChange) }, enabled = previous != null,
-                    modifier = Modifier.weight(1f)) { Text("Предыдущая") }
-                FilledTonalButton(onClick = { next?.let(onEpisodeChange) }, enabled = next != null,
-                    modifier = Modifier.weight(1f)) { Text("Следующая") }
-            }
-            Spacer(Modifier.height(20.dp))
-            Text(anime.title, fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 27.sp)
-            if (episode.title.isNotBlank() && episode.title != anime.title) {
-                Spacer(Modifier.height(8.dp))
-                Text(episode.title, color = Muted, fontSize = 14.sp, lineHeight = 20.sp)
-            }
-        }
+        if (!fullscreen) PlayerEpisodes(
+            title = anime.title, current = episode, episodes = episodeList,
+            loading = loadingEpisodes, error = episodeError,
+            positions = episodeList.associate { it.number to store.position(anime.id, it.number) },
+            onSelect = onEpisodeChange,
+            onRetry = { source.invalidate(anime.id); episodeRetry++ },
+            modifier = Modifier.fillMaxWidth().weight(1f)
+        )
     }
 }
 
@@ -401,6 +398,13 @@ private fun EmbeddedPlayer(
 
     var isPlaying by remember(exo) { mutableStateOf(exo.isPlaying) }
     var controlsVisible by remember(exo) { mutableStateOf(true) }
+    var playbackState by remember(exo) { mutableIntStateOf(exo.playbackState) }
+    var playWhenReady by remember(exo) { mutableStateOf(exo.playWhenReady) }
+    var positionMs by remember(exo) { mutableLongStateOf(exo.currentPosition) }
+    var durationMs by remember(exo) { mutableLongStateOf(exo.duration.coerceAtLeast(0)) }
+    var videoHeight by remember(exo) { mutableIntStateOf(0) }
+    var controlInteraction by remember(exo) { mutableIntStateOf(0) }
+    var scrubbing by remember(exo) { mutableStateOf(false) }
     var resumeOnStart by remember(exo) { mutableStateOf(false) }
     DisposableEffect(exo, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -429,6 +433,7 @@ private fun EmbeddedPlayer(
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+            override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) { playWhenReady = ready }
             override fun onPlayerError(error: PlaybackException) {
                 playbackError = "Ошибка воспроизведения: ${error.errorCodeName}"
                 if (exo.currentPosition > 0) store.save(animeId, episodeNumber, exo.currentPosition)
@@ -449,8 +454,9 @@ private fun EmbeddedPlayer(
                 }
             }
 
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) {
+            override fun onPlaybackStateChanged(state: Int) {
+                playbackState = state
+                if (state == Player.STATE_ENDED) {
                     store.save(animeId, episodeNumber, 0L)
                 }
             }
@@ -475,6 +481,23 @@ private fun EmbeddedPlayer(
         }
     }
 
+    LaunchedEffect(exo) {
+        while (true) {
+            positionMs = exo.currentPosition.coerceAtLeast(0)
+            durationMs = exo.duration.coerceAtLeast(0)
+            videoHeight = exo.videoFormat?.height?.coerceAtLeast(0) ?: 0
+            delay(300)
+        }
+    }
+    LaunchedEffect(isPlaying, playbackState, settingsMenu, scrubbing, controlInteraction) {
+        if (!isPlaying || playbackState == Player.STATE_BUFFERING) controlsVisible = true
+        else if (!settingsMenu && !scrubbing) {
+            delay(3500)
+            controlsVisible = false
+        }
+    }
+    val interact: () -> Unit = { controlsVisible = true; controlInteraction++ }
+
     val videos = remember(currentTracks) {
         tracksOf(currentTracks, C.TRACK_TYPE_VIDEO).distinctBy { it.label }
             .sortedByDescending { it.group.getTrackFormat(it.index).height }
@@ -489,40 +512,47 @@ private fun EmbeddedPlayer(
             factory = { c ->
                 PlayerView(c).apply {
                     player = exo
-                    useController = true
-                    controllerShowTimeoutMs = 3500
-                    setShowSubtitleButton(false)
-                    setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
-                        controlsVisible = visibility == android.view.View.VISIBLE
-                    })
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    useController = false
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    setShutterBackgroundColor(android.graphics.Color.rgb(11, 14, 23))
                     setKeepContentOnPlayerReset(true)
                     subtitleView?.setApplyEmbeddedStyles(true)
-                    // Hide the stock settings popup; the overlay below provides
-                    // a complete and consistent Media3 settings menu.
-                    findViewById<android.view.View>(androidx.media3.ui.R.id.exo_settings)
-                        ?.visibility = android.view.View.GONE
+                    // Only video/subtitles belong to PlayerView. All visual controls
+                    // and the loading state are rendered using the Compose theme.
                 }
             },
             modifier = Modifier.fillMaxSize(),
             update = { it.player = exo; it.keepScreenOn = isPlaying }
         )
-        if (controlsVisible || settingsMenu) Row(
-            Modifier.align(Alignment.TopEnd).padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box {
-            IconButton(
-                onClick = {
-                    settingsSection = "root"
-                    settingsMenu = true
+        Box(Modifier.fillMaxSize().clickable(
+            interactionSource = remember { MutableInteractionSource() }, indication = null,
+            onClickLabel = if (controlsVisible) "Скрыть управление" else "Показать управление"
+        ) { controlsVisible = if (isPlaying) !controlsVisible else true; controlInteraction++ })
+        AnimatedVisibility(visible = controlsVisible || settingsMenu,
+            modifier = Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
+            PlayerChrome(
+                state = PlayerChromeState(positionMs, durationMs,
+                    playing = playWhenReady && playbackState != Player.STATE_ENDED,
+                    buffering = playbackState == Player.STATE_BUFFERING,
+                    ended = playbackState == Player.STATE_ENDED,
+                    canSeek = exo.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)),
+                episodeNumber = episodeNumber, fullscreen = fullscreen,
+                onPlayPause = {
+                    if (playbackState == Player.STATE_ENDED) { exo.seekTo(0); exo.play() }
+                    else if (exo.playWhenReady) exo.pause() else exo.play()
                 },
-                modifier = Modifier
-                    .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
-            ) {
-                Icon(Icons.Default.Settings, "Настройки плеера", tint = Color.White)
-            }
+                onSeek = { exo.seekTo(it); positionMs = it },
+                onSkip = { delta ->
+                    val target = (exo.currentPosition + delta).coerceIn(0, durationMs.coerceAtLeast(0))
+                    exo.seekTo(target); positionMs = target
+                },
+                onToggleFullscreen = onToggleFullscreen, onInteraction = interact,
+                onScrubbing = { scrubbing = it },
+                settings = {
+            Box {
+            PlayerIconButton(Icons.Default.Settings, "Настройки плеера", onClick = {
+                interact(); settingsSection = "root"; settingsMenu = true
+            })
             DropdownMenu(
                 expanded = settingsMenu,
                 onDismissRequest = { settingsMenu = false },
@@ -700,27 +730,21 @@ private fun EmbeddedPlayer(
                 }
             }
         }
-        IconButton(
-            onClick = onToggleFullscreen,
-            modifier = Modifier.background(
-                Color.Black.copy(alpha = 0.7f), RoundedCornerShape(12.dp)
-            )
-        ) {
-            Icon(
-                if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                contentDescription = if (fullscreen) "Выйти из полного экрана" else "Во весь экран",
-                tint = Color.White
+                }, modifier = Modifier.fillMaxSize()
             )
         }
-        } // Player controls: settings, then fullscreen
         }
 
         if (!fullscreen) Row(Modifier.fillMaxWidth().background(SurfaceOne).padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Dns, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
             Text(stream.server, Modifier.weight(1f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (selectedSubtitle != null && !textDisabled) selectedSubtitle.label else "Субтитры: выкл.",
-                fontSize = 11.sp, color = Muted, maxLines = 1)
+            val selectedAudio = audios.firstOrNull { it.group.isTrackSelected(it.index) }
+            val info = listOfNotNull(videoHeight.takeIf { it > 0 }?.let { "${it}p" },
+                selectedAudio?.language?.takeIf { it.isNotBlank() }?.uppercase(),
+                if (selectedSubtitle != null && !textDisabled) selectedSubtitle.label else "Субтитры: выкл.")
+            Text(info.joinToString(" · "), fontSize = 11.sp, color = Muted,
+                modifier = Modifier.widthIn(max = 190.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (!fullscreen && playbackError != null) {
             Text(
