@@ -67,7 +67,17 @@ internal fun PlayerEpisodes(
                         listState.requestScrollToItem(2 + episodes.indexOfFirst { it.number == current.number })
                     }) { Text("К текущей") }
                 }
-                Text("Сейчас смотрите серию ${current.number}", color = Accent, fontSize = 12.sp)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Сейчас смотрите серию ${current.number}", color = Accent, fontSize = 12.sp,
+                        modifier = Modifier.weight(1f))
+                    val previous = episodes.lastOrNull { it.number < current.number }
+                    val next = episodes.firstOrNull { it.number > current.number }
+                    PlayerIconButton(Icons.Default.SkipPrevious, "Предыдущая серия",
+                        onClick = { previous?.let(onSelect) }, enabled = previous != null)
+                    PlayerIconButton(Icons.Default.SkipNext, "Следующая серия",
+                        onClick = { next?.let(onSelect) }, enabled = next != null)
+                }
             }
         }
         item(key = "search") {

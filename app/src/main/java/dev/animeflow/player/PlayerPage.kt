@@ -11,7 +11,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.ui.text.style.TextOverflow
@@ -219,7 +218,9 @@ fun PlayerPage(
         if (!fullscreen) PlayerEpisodes(
             title = anime.title, current = episode, episodes = episodeList,
             loading = loadingEpisodes, error = episodeError,
-            positions = episodeList.associate { it.number to store.position(anime.id, it.number) },
+            positions = remember(episodeList, episode.number) {
+                episodeList.associate { it.number to store.position(anime.id, it.number) }
+            },
             onSelect = onEpisodeChange,
             onRetry = { source.invalidate(anime.id); episodeRetry++ },
             modifier = Modifier.fillMaxWidth().weight(1f)
@@ -522,13 +523,18 @@ private fun EmbeddedPlayer(
                 }
             },
             modifier = Modifier.fillMaxSize(),
-            update = { it.player = exo; it.keepScreenOn = isPlaying }
+            update = {
+                it.player = exo
+                it.keepScreenOn = isPlaying
+                // Default-position captions remain above the themed seek controls.
+                it.subtitleView?.setBottomPaddingFraction(if (controlsVisible || settingsMenu) .28f else .08f)
+            }
         )
         Box(Modifier.fillMaxSize().clickable(
             interactionSource = remember { MutableInteractionSource() }, indication = null,
             onClickLabel = if (controlsVisible) "Скрыть управление" else "Показать управление"
         ) { controlsVisible = if (isPlaying) !controlsVisible else true; controlInteraction++ })
-        AnimatedVisibility(visible = controlsVisible || settingsMenu,
+        androidx.compose.animation.AnimatedVisibility(visible = controlsVisible || settingsMenu,
             modifier = Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
             PlayerChrome(
                 state = PlayerChromeState(positionMs, durationMs,

@@ -71,6 +71,8 @@ class PlayerUiTest {
         compose.onNodeWithContentDescription("Настройки плеера").performClick()
         compose.runOnIdle { assertTrue(settings) }
         screenshot("player-portrait")
+        compose.onNodeWithContentDescription("Следующая серия").performClick()
+        compose.runOnIdle { assertEquals(4,current.number) }
         compose.onNodeWithTag("player-episode-search").performTextInput("17")
         compose.onNodeWithText("Серия 17", useUnmergedTree=true).performScrollTo().performClick()
         compose.runOnIdle { assertEquals(17,current.number) }
