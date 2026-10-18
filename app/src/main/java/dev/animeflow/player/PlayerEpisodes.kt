@@ -2,6 +2,8 @@ package dev.animeflow.player
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -14,6 +16,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -42,12 +45,15 @@ internal fun PlayerEpisodes(
     title: String, current: Episode, episodes: List<Episode>, loading: Boolean, error: String?,
     positions: Map<Int, Long>, onSelect: (Episode) -> Unit, onRetry: () -> Unit,
     modifier: Modifier = Modifier, synopsis: String = "", favorite: Boolean = false,
-    onFavorite: (() -> Unit)? = null
+    onFavorite: (() -> Unit)? = null,
+    completed: Set<Int> = emptySet(), autoNext: Boolean = true,
+    onAutoNextChange: ((Boolean) -> Unit)? = null
 ) {
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable(title) { mutableStateOf("") }
     var descriptionExpanded by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val focus = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
     val select: (Episode) -> Unit = { focus.clearFocus(); onSelect(it) }
     val filtered = remember(episodes, query) { filterPlayerEpisodes(episodes, query) }
     LazyColumn(modifier.imePadding(), state = listState,
@@ -59,11 +65,16 @@ internal fun PlayerEpisodes(
                 if (current.title.isNotBlank() && current.title != title) Text(current.title,
                     color = Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 5.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     onFavorite?.let { action -> AssistChip(onClick = action,
                         label = { Text(if (favorite) "Сохранено" else "В избранное", fontSize = 12.sp) },
                         leadingIcon = { Icon(if (favorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                             null, Modifier.size(18.dp)) }, border = null,
+                        colors = AssistChipDefaults.assistChipColors(containerColor = SurfaceOne, labelColor = Color.White)) }
+                    onAutoNextChange?.let { change -> AssistChip(onClick = { change(!autoNext) },
+                        label = { Text(if (autoNext) "Автопереход: вкл." else "Автопереход: выкл.", fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.Default.SkipNext, null, Modifier.size(18.dp)) }, border = null,
                         colors = AssistChipDefaults.assistChipColors(containerColor = SurfaceOne, labelColor = Color.White)) }
                     if (synopsis.isNotBlank()) AssistChip(onClick = { descriptionExpanded = !descriptionExpanded },
                         label = { Text(if (descriptionExpanded) "Скрыть описание" else "Описание", fontSize = 12.sp) },
@@ -77,7 +88,10 @@ internal fun PlayerEpisodes(
                         fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     if (episodes.any { it.number == current.number }) TextButton(onClick = {
                         focus.clearFocus(); query = ""
-                        listState.requestScrollToItem(2 + episodes.indexOfFirst { it.number == current.number })
+                        scope.launch {
+                            withFrameNanos { }
+                            listState.animateScrollToItem(2 + episodes.indexOfFirst { it.number == current.number })
+                        }
                     }) { Text("К текущей", color = Color.White, fontSize = 12.sp) }
                     val previous = episodes.lastOrNull { it.number < current.number }
                     val next = episodes.firstOrNull { it.number > current.number }
@@ -114,13 +128,15 @@ internal fun PlayerEpisodes(
                 color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp))
         }
         itemsIndexed(filtered, key = { _, episode -> "episode:${episode.slug}" }) { _, episode ->
-            EpisodeRow(episode, episode.number == current.number, positions[episode.number] ?: 0L, select)
+            EpisodeRow(episode, episode.number == current.number, positions[episode.number] ?: 0L,
+                select, episode.number in completed)
         }
     }
 }
 
 @Composable
-internal fun EpisodeRow(episode: Episode, active: Boolean, position: Long, onSelect: (Episode) -> Unit) {
+internal fun EpisodeRow(episode: Episode, active: Boolean, position: Long, onSelect: (Episode) -> Unit,
+    completed: Boolean = false) {
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                 .background(if (active) SurfaceOne else Color.Transparent)
                 .clickable(enabled = !active, onClickLabel = "Смотреть серию ${episode.number}") { onSelect(episode) }
@@ -131,7 +147,9 @@ internal fun EpisodeRow(episode: Episode, active: Boolean, position: Long, onSel
                         contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     else Icon(Icons.Default.PlayArrow, null, tint = if (active) Accent else Muted,
                         modifier = Modifier.align(Alignment.Center).size(28.dp))
-                    Text(episode.durationMinutes?.takeIf { it > 0 }?.let { "$it:00" } ?: "#${episode.number}",
+                    Text(episode.durationSeconds?.takeIf { it > 0 }?.let { playbackTime(it * 1000L) }
+                        ?: episode.durationMinutes?.takeIf { it > 0 }?.let { "$it:00" }
+                        ?: "#${episode.number}",
                         color = Color.White, fontSize = 10.sp, modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
                             .background(Color.Black.copy(alpha = .8f), RoundedCornerShape(3.dp)).padding(horizontal = 4.dp, vertical = 1.dp))
                 }
@@ -140,10 +158,12 @@ internal fun EpisodeRow(episode: Episode, active: Boolean, position: Long, onSel
                     if (episode.title.isNotBlank()) Text(episode.title, color = Muted, fontSize = 12.sp,
                         maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 17.sp)
                     if (active) Text("Сейчас", color = Accent, fontSize = 11.sp)
+                    else if (completed) Text("Просмотрено", color = Accent, fontSize = 11.sp)
                     else position.takeIf { it > 0 }?.let {
                         Text("Продолжить с ${playbackTime(it)}", color = Muted, fontSize = 11.sp)
                     }
                 }
                 if (active) Icon(Icons.Default.Equalizer, null, tint = Accent, modifier = Modifier.size(18.dp))
+                else if (completed) Icon(Icons.Default.CheckCircle, "Просмотрено", tint = Accent, modifier = Modifier.size(18.dp))
             }
 }

@@ -78,6 +78,10 @@ fun PlayerPage(
     var fullscreen by remember(show.provider, show.slug, episode.slug) { mutableStateOf(false) }
     var playbackReady by remember(show.provider, show.slug, episode.slug) { mutableStateOf(false) }
     var favorite by remember(anime.id) { mutableStateOf(store.isFavorite(anime.id)) }
+    var autoNext by remember(anime.id) { mutableStateOf(store.autoNext()) }
+    var playbackEnded by remember(episode.number) { mutableStateOf(false) }
+    var cancelNext by remember(episode.number) { mutableStateOf(false) }
+    var nextCountdown by remember(episode.number) { mutableIntStateOf(5) }
     LaunchedEffect(anime.id) { store.recordWatch(anime) }
     var retryAttempt by remember(show.provider, show.slug, episode.slug) { mutableIntStateOf(0) }
     var failedUrls by remember(show.provider, show.slug, episode.slug) {
@@ -168,6 +172,14 @@ fun PlayerPage(
         }
     }
 
+    val followingEpisode = episodeList.firstOrNull { it.number > episode.number }
+    LaunchedEffect(playbackEnded, followingEpisode?.number, autoNext, cancelNext) {
+        if (playbackEnded && followingEpisode != null && autoNext && !cancelNext) {
+            nextCountdown = 5
+            repeat(5) { delay(1000); nextCountdown-- }
+            onEpisodeChange(followingEpisode)
+        }
+    }
     val handlePlaybackFailure: (StreamInfo, String) -> Unit = { failed, reason ->
         source.reject(show, episode, failed)
         failedUrls = failedUrls + failed.url
@@ -221,11 +233,20 @@ fun PlayerPage(
                 onStreamFailed = { failed, reason -> handlePlaybackFailure(failed, reason) },
                 fullscreen = fullscreen, onToggleFullscreen = { fullscreen = !fullscreen },
                 title = anime.title, onBack = onBack, onReady = { playbackReady = true },
+                 onEnded = { playbackEnded = true },
                 onPreviousEpisode = episodeList.lastOrNull { it.number < episode.number }?.let { previous -> { onEpisodeChange(previous) } },
                 onNextEpisode = episodeList.firstOrNull { it.number > episode.number }?.let { next -> { onEpisodeChange(next) } }
             )
         }
 
+        if (!fullscreen && playbackEnded && autoNext && !cancelNext && followingEpisode != null) {
+            Row(Modifier.fillMaxWidth().background(SurfaceOne).padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Следующая серия через ${nextCountdown} с", modifier = Modifier.weight(1f), fontSize = 12.sp)
+                TextButton(onClick = { cancelNext = true }) { Text("Отмена") }
+                TextButton(onClick = { onEpisodeChange(followingEpisode) }) { Text("Перейти") }
+            }
+        }
         if (!fullscreen) PlayerEpisodes(
             title = anime.title, current = episode, episodes = episodeList,
             loading = loadingEpisodes, error = episodeError,
@@ -235,7 +256,9 @@ fun PlayerPage(
             onSelect = onEpisodeChange,
             onRetry = { source.invalidate(anime.id); episodeRetry++ },
             modifier = Modifier.fillMaxWidth().weight(1f), synopsis = anime.synopsis,
-            favorite = favorite, onFavorite = { favorite = store.toggleFavorite(anime.id) }
+            favorite = favorite, onFavorite = { favorite = store.toggleFavorite(anime.id) },
+            completed = episodeList.filter { store.isCompleted(anime.id, it.number) }.map { it.number }.toSet(),
+            autoNext = autoNext, onAutoNextChange = { autoNext = it; store.setAutoNext(it) }
         )
     }
 }
@@ -344,6 +367,7 @@ internal fun EmbeddedPlayer(
     title: String,
     onBack: () -> Unit,
     onReady: () -> Unit,
+    onEnded: () -> Unit = {},
     onPreviousEpisode: (() -> Unit)? = null,
     onNextEpisode: (() -> Unit)? = null,
     onFirstFrame: () -> Unit = {}
@@ -352,6 +376,7 @@ internal fun EmbeddedPlayer(
     var playbackError by remember(stream.url) { mutableStateOf<String?>(null) }
     val latestFailure by rememberUpdatedState(onStreamFailed)
     val latestReady by rememberUpdatedState(onReady)
+    val latestEnded by rememberUpdatedState(onEnded)
     val latestFirstFrame by rememberUpdatedState(onFirstFrame)
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -370,10 +395,10 @@ internal fun EmbeddedPlayer(
     val exo = remember(animeId, episodeNumber, stream.url) {
         val selector = DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
-                .setPreferredAudioLanguages("ja", "jpn")
-                .setPreferredTextLanguages("en", "eng")
+                .setPreferredAudioLanguages(store.audioLanguage(), "ja", "jpn")
+                .setPreferredTextLanguages(store.subtitleLanguage(), "en", "eng")
                 .setSelectUndeterminedTextLanguage(false)
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, store.subtitleLanguage() == "off")
                 .build()
         }
         val http = OkHttpDataSource.Factory(Http.playbackClient)
@@ -403,6 +428,7 @@ internal fun EmbeddedPlayer(
                 prepare()
                 val last = store.position(animeId, episodeNumber)
                 if (last > 0L) seekTo(last)
+                setPlaybackSpeed(store.playbackSpeed())
                 playWhenReady = true
             }
     }
@@ -446,12 +472,15 @@ internal fun EmbeddedPlayer(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     var currentTracks by remember(exo) { mutableStateOf(exo.currentTracks) }
-    var touchedSubtitles by remember(exo) { mutableStateOf(false) }
-    var textDisabled by remember(exo) { mutableStateOf(false) }
-    var qualityLabel by remember(exo) { mutableStateOf("Авто") }
+    var subtitlePreference by remember(exo) { mutableStateOf(store.subtitleLanguage()) }
+    var textDisabled by remember(exo) { mutableStateOf(subtitlePreference == "off") }
+    var audioPreference by remember(exo) { mutableStateOf(store.audioLanguage()) }
+    var preferredHeight by remember(exo) { mutableIntStateOf(store.qualityHeight()) }
+    var qualityApplied by remember(exo) { mutableStateOf(false) }
+    var qualityLabel by remember(exo) { mutableStateOf(if (preferredHeight == 0) "Авто" else "${preferredHeight}p") }
     var settingsMenu by remember(exo) { mutableStateOf(false) }
     var settingsSection by remember(exo) { mutableStateOf("root") }
-    var speed by remember(exo) { mutableFloatStateOf(1f) }
+    var speed by remember(exo) { mutableFloatStateOf(store.playbackSpeed()) }
     var temporarySpeed by remember(exo) { mutableStateOf(false) }
     val settingsSheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -468,14 +497,27 @@ internal fun EmbeddedPlayer(
 
             override fun onTracksChanged(tracks: Tracks) {
                 currentTracks = tracks
-                // KAA's external subtitle is sometimes not auto-selected by
-                // track selection heuristics. Select the English track explicitly,
-                // but never override a viewer's own choice (including OFF).
-                if (!touchedSubtitles) {
-                    val english = tracksOf(tracks, C.TRACK_TYPE_TEXT).firstOrNull(::isEnglish)
-                    if (english != null &&
-                        !english.group.isTrackSelected(english.index)) {
-                        selectTrack(exo, C.TRACK_TYPE_TEXT, english)
+                // Re-apply user choices after the media source changes, if tracks exist.
+                if (subtitlePreference != "off") {
+                    val sub = tracksOf(tracks, C.TRACK_TYPE_TEXT).firstOrNull {
+                        if (subtitlePreference == "en") isEnglish(it)
+                        else normalizeSubtitleLanguage(it.language, it.label) == subtitlePreference
+                    }
+                    if (sub != null && !sub.group.isTrackSelected(sub.index))
+                        selectTrack(exo, C.TRACK_TYPE_TEXT, sub)
+                }
+                val audio = tracksOf(tracks, C.TRACK_TYPE_AUDIO).firstOrNull {
+                    normalizeSubtitleLanguage(it.language, it.label) == audioPreference
+                }
+                if (audio != null && !audio.group.isTrackSelected(audio.index))
+                    selectTrack(exo, C.TRACK_TYPE_AUDIO, audio)
+                if (!qualityApplied && preferredHeight > 0) {
+                    val option = tracksOf(tracks, C.TRACK_TYPE_VIDEO).firstOrNull {
+                        it.group.getTrackFormat(it.index).height == preferredHeight
+                    }
+                    if (option != null) {
+                        qualityApplied = true
+                        selectVideoQuality(exo, option)
                     }
                 }
             }
@@ -484,7 +526,8 @@ internal fun EmbeddedPlayer(
                 playbackState = state
                 if (state == Player.STATE_READY) latestReady()
                 if (state == Player.STATE_ENDED) {
-                    store.save(animeId, episodeNumber, 0L)
+                    store.markCompleted(animeId, episodeNumber)
+                    latestEnded()
                 }
             }
         }
@@ -687,8 +730,9 @@ internal fun EmbeddedPlayer(
                                     if (textDisabled) Icon(Icons.Default.Check, null)
                                 },
                                 onClick = {
-                                    touchedSubtitles = true
                                     textDisabled = true
+                                    subtitlePreference = "off"
+                                    store.setSubtitleLanguage("off")
                                     exo.trackSelectionParameters =
                                         exo.trackSelectionParameters.buildUpon()
                                             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -712,7 +756,8 @@ internal fun EmbeddedPlayer(
                                         }
                                     },
                                     onClick = {
-                                        touchedSubtitles = true
+                                        subtitlePreference = normalizeSubtitleLanguage(sub.language, sub.label)
+                                        store.setSubtitleLanguage(subtitlePreference)
                                         textDisabled = false
                                         selectTrack(exo, C.TRACK_TYPE_TEXT, sub)
                                         settingsMenu = false
@@ -728,6 +773,8 @@ internal fun EmbeddedPlayer(
                                 },
                                 onClick = {
                                     selectVideoQuality(exo, null)
+                                    preferredHeight = 0; qualityApplied = false
+                                    store.setQualityHeight(0)
                                     qualityLabel = "Авто"
                                     settingsMenu = false
                                 }
@@ -740,6 +787,9 @@ internal fun EmbeddedPlayer(
                                     },
                                     onClick = {
                                         selectVideoQuality(exo, quality)
+                                        preferredHeight = quality.group.getTrackFormat(quality.index).height
+                                        qualityApplied = true
+                                        store.setQualityHeight(preferredHeight)
                                         qualityLabel = quality.label
                                         settingsMenu = false
                                     }
@@ -761,6 +811,8 @@ internal fun EmbeddedPlayer(
                                     },
                                     onClick = {
                                         selectTrack(exo, C.TRACK_TYPE_AUDIO, audio)
+                                        audioPreference = normalizeSubtitleLanguage(audio.language, audio.label)
+                                        store.setAudioLanguage(audioPreference)
                                         settingsMenu = false
                                     }
                                 )
@@ -779,6 +831,7 @@ internal fun EmbeddedPlayer(
                                     },
                                     onClick = {
                                         speed = value
+                                        store.setPlaybackSpeed(value)
                                         exo.setPlaybackSpeed(value)
                                         settingsMenu = false
                                     }
