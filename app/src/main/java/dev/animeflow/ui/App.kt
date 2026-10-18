@@ -57,7 +57,7 @@ private sealed interface Page {
 @Composable
 fun AnimeFlowApp() {
     val context = LocalContext.current
-    val repo = remember { AniListRepository(context.cacheDir) }
+    val repo = remember { AniListRepository(context.filesDir) }
     val kaa = remember { KaaSource() }
     val store = remember { WatchStore(context.applicationContext) }
     var page by remember { mutableStateOf<Page>(Page.Home) }
@@ -310,13 +310,15 @@ private fun FavoritesPage(modifier: Modifier, repo: AniListRepository, store: Wa
                 colors = FilterChipDefaults.filterChipColors(containerColor = SurfaceOne, selectedContainerColor = Color.White,
                     selectedLabelColor = PageBg, labelColor = Color.White)) }
         }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (pending && anime.isEmpty()) item { LoadingSection("Загружаем библиотеку…") }
-            error?.let { message -> item { RetrySection(message) { retry++ } } }
-            if (!pending && error == null && anime.isEmpty()) item {
+        LazyVerticalGrid(columns = GridCells.Fixed(2), modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (pending && anime.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { LoadingSection("Загружаем библиотеку…") }
+            error?.let { message -> item(span = { GridItemSpan(maxLineSpan) }) { RetrySection(message) { retry++ } } }
+            if (!pending && error == null && anime.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                 ErrorSection(if (tab == "История") "Здесь появятся просмотренные тайтлы." else "Сохраняйте интересные тайтлы кнопкой «В избранное».")
             }
-            items(anime, key = { it.id }) { item -> AnimeFeedCard(item, { onOpen(item) }) }
+            gridItems(anime, key = { it.id }) { item -> AnimeCompactCard(item) { onOpen(item) } }
         }
     }
 }
@@ -360,8 +362,10 @@ private fun DetailPage(modifier: Modifier, anime: Anime, repo: AniListRepository
         selected = null
         try {
             source.discoverAvailable(anime) { verified ->
-                candidates = (candidates + verified)
+                candidates = (candidates.filterNot { it.provider == verified.provider && it.slug == verified.slug } + verified)
                     .distinctBy { it.provider + ":" + it.slug }
+                if (selected?.provider == verified.provider && selected?.slug == verified.slug)
+                    selected = verified
                     .sortedWith(compareByDescending<KaaShow> { it.hasEnglishSubs }
                         .thenBy { it.latencyMs ?: Long.MAX_VALUE })
                 // Keep the viewer's selection stable as more sources arrive.
@@ -466,7 +470,7 @@ private fun DetailPage(modifier: Modifier, anime: Anime, repo: AniListRepository
             RetrySection(sourceError ?: "Серии не найдены") { source.invalidate(anime.id); retry++ }
         }
         if (episodes.isNotEmpty()) {
-            item { Text("Серии · ${episodes.size}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+            item { Text("Доступные серии · ${episodes.size}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp)) }
             if (episodes.size > 10) item {
                 OutlinedTextField(episodeQuery, onValueChange = { episodeQuery = it },

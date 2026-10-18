@@ -75,7 +75,7 @@ class AniListRepository(
         return withContext(Dispatchers.IO) {
             runCatching {
                 val file = diskFile(popular) ?: return@withContext emptyList()
-                if (!file.exists() || System.currentTimeMillis() - file.lastModified() > 6 * 60 * 60_000L)
+                if (!file.exists() || System.currentTimeMillis() - file.lastModified() > 7 * 24 * 60 * 60_000L)
                     return@withContext emptyList()
                 val rows = JSONArray(file.readText())
                 val items = (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.asAnime() }

@@ -56,6 +56,7 @@ internal fun PlayerEpisodes(
     val scope = rememberCoroutineScope()
     val select: (Episode) -> Unit = { focus.clearFocus(); onSelect(it) }
     val filtered = remember(episodes, query) { filterPlayerEpisodes(episodes, query) }
+    val showEpisodeSearch = episodes.size > 8
     LazyColumn(modifier.imePadding(), state = listState,
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -90,7 +91,7 @@ internal fun PlayerEpisodes(
                         focus.clearFocus(); query = ""
                         scope.launch {
                             withFrameNanos { }
-                            listState.animateScrollToItem(2 + episodes.indexOfFirst { it.number == current.number })
+                            listState.animateScrollToItem((if (showEpisodeSearch) 2 else 1) + episodes.indexOfFirst { it.number == current.number })
                         }
                     }) { Text("К текущей", color = Color.White, fontSize = 12.sp) }
                     val previous = episodes.lastOrNull { it.number < current.number }
@@ -104,7 +105,7 @@ internal fun PlayerEpisodes(
                 }
             }
         }
-        item(key = "search") {
+        if (showEpisodeSearch) item(key = "search") {
             OutlinedTextField(query, onValueChange = { query = it; listState.requestScrollToItem(1) }, singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),

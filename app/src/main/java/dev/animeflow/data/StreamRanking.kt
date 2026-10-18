@@ -30,9 +30,10 @@ internal object StreamRanking {
             preferred.copy(subtitles = variants.flatMap { it.subtitles }.distinctBy { it.url },
                 hardSub = variants.all { it.hardSub })
         }.sortedWith(
-            compareByDescending<StreamInfo>(::hasEnglish)
+            // A responsive manifest always outranks a subtitle-rich but unreachable link.
+            compareByDescending<StreamInfo> { it.latencyMs != null }
+                .thenByDescending(::hasEnglish)
                 .thenBy { it.hardSub }
-                .thenByDescending { it.latencyMs != null }
                 .thenBy { it.latencyMs ?: Long.MAX_VALUE }
         )
 
