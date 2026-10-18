@@ -1,33 +1,39 @@
 package dev.animeflow.player
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.animeflow.ui.*
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 internal data class PlayerChromeState(
-    val positionMs: Long = 0,
-    val durationMs: Long = 0,
-    val playing: Boolean = false,
-    val buffering: Boolean = false,
-    val ended: Boolean = false,
-    val canSeek: Boolean = false
+    val positionMs: Long = 0, val durationMs: Long = 0, val playing: Boolean = false,
+    val buffering: Boolean = false, val ended: Boolean = false, val canSeek: Boolean = false,
+    val bufferedPositionMs: Long = 0
 )
 
 internal fun playbackTime(milliseconds: Long): String {
@@ -42,14 +48,11 @@ internal fun seekPosition(fraction: Float, durationMs: Long): Long =
 
 @Composable
 internal fun PlayerLoadingIndicator(label: String, modifier: Modifier = Modifier) {
-    Surface(modifier, color = SurfaceOne.copy(alpha = .95f), shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, SurfaceTwo)) {
-        Row(Modifier.padding(horizontal = 18.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            CircularProgressIndicator(Modifier.size(19.dp), color = Accent, trackColor = SurfaceTwo, strokeWidth = 2.dp)
-            Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+    Row(modifier.background(Color.Black.copy(alpha = .72f), RoundedCornerShape(16.dp))
+        .padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, trackColor = Color.White.copy(alpha = .2f), strokeWidth = 2.dp)
+        Text(label, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -57,79 +60,146 @@ internal fun PlayerLoadingIndicator(label: String, modifier: Modifier = Modifier
 internal fun PlayerIconButton(icon: ImageVector, description: String, onClick: () -> Unit,
     enabled: Boolean = true, modifier: Modifier = Modifier) {
     IconButton(onClick, enabled = enabled,
-        modifier = modifier.size(48.dp).background(SurfaceOne.copy(alpha = .9f), RoundedCornerShape(16.dp))) {
-        Icon(icon, description, modifier = Modifier.size(22.dp), tint = if (enabled) Accent else Muted.copy(alpha = .45f))
+        modifier = modifier.size(48.dp).background(Color.Black.copy(alpha = .26f), CircleShape)) {
+        Icon(icon, description, Modifier.size(24.dp), tint = if (enabled) Color.White else Color.White.copy(alpha = .3f))
     }
 }
 
-/** Compose controls share the app's palette; Media3 renders video and captions only. */
+/** Transparent transport controls; video remains the visual focus. */
 @Composable
 internal fun PlayerChrome(
-    state: PlayerChromeState,
-    episodeNumber: Int,
-    fullscreen: Boolean,
-    onPlayPause: () -> Unit,
-    onSeek: (Long) -> Unit,
-    onSkip: (Long) -> Unit,
-    onToggleFullscreen: () -> Unit,
-    onInteraction: () -> Unit,
-    onScrubbing: (Boolean) -> Unit,
-    settings: @Composable () -> Unit,
-    modifier: Modifier = Modifier
+    state: PlayerChromeState, episodeNumber: Int, fullscreen: Boolean,
+    onPlayPause: () -> Unit, onSeek: (Long) -> Unit, onSkip: (Long) -> Unit,
+    onToggleFullscreen: () -> Unit, onInteraction: () -> Unit, onScrubbing: (Boolean) -> Unit,
+    settings: @Composable () -> Unit, modifier: Modifier = Modifier,
+    title: String = "", onBack: (() -> Unit)? = null
 ) {
     var scrubFraction by remember(state.durationMs) { mutableStateOf<Float?>(null) }
     val position = scrubFraction?.let { seekPosition(it, state.durationMs) } ?: state.positionMs
     val fraction = scrubFraction ?: if (state.durationMs > 0)
         (state.positionMs.toDouble() / state.durationMs).toFloat().coerceIn(0f, 1f) else 0f
+    val buffered = if (state.durationMs > 0)
+        (state.bufferedPositionMs.toDouble() / state.durationMs).toFloat().coerceIn(0f, 1f) else 0f
     val seekEnabled = state.canSeek && state.durationMs > 0
-    Box(modifier.background(Brush.verticalGradient(listOf(PageBg.copy(alpha = .78f),
-        Color.Transparent, PageBg.copy(alpha = .92f))))) {
-        Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (state.buffering) CircularProgressIndicator(Modifier.size(15.dp), color = Accent,
-                    trackColor = SurfaceTwo, strokeWidth = 2.dp)
-                Text(if (state.buffering) "Буферизация…" else "Серия $episodeNumber",
-                    color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val latestSeek by rememberUpdatedState(onSeek)
+    val latestInteraction by rememberUpdatedState(onInteraction)
+    val latestScrubbing by rememberUpdatedState(onScrubbing)
+    Box(modifier.background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .6f),
+        Color.Black.copy(alpha = .08f), Color.Black.copy(alpha = .8f))))) {
+        Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            onBack?.let { PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", it) }
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                Text(if (title.isBlank()) "Серия $episodeNumber" else title, color = Color.White,
+                    fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (title.isNotBlank()) Text("Серия $episodeNumber", color = Color.White.copy(alpha = .7f), fontSize = 11.sp)
             }
             settings()
-            PlayerIconButton(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                if (fullscreen) "Выйти из полного экрана" else "Во весь экран",
-                onClick = { onInteraction(); onToggleFullscreen() })
         }
         Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (fullscreen) 28.dp else 20.dp)) {
+            horizontalArrangement = Arrangement.spacedBy(if (fullscreen) 48.dp else 32.dp)) {
             PlayerIconButton(Icons.Default.Replay10, "Назад на 10 секунд",
-                onClick = { onInteraction(); onSkip(-10_000) }, enabled = seekEnabled)
+                { onInteraction(); onSkip(-10_000) }, seekEnabled)
             IconButton(onClick = { onInteraction(); onPlayPause() },
-                modifier = Modifier.size(if (fullscreen) 68.dp else 56.dp)
-                    .background(Accent, RoundedCornerShape(if (fullscreen) 24.dp else 20.dp))) {
-                Icon(if (state.ended) Icons.Default.Replay else if (state.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                modifier = Modifier.size(if (fullscreen) 72.dp else 60.dp)
+                    .background(Color.Black.copy(alpha = .4f), CircleShape)) {
+                if (state.buffering) CircularProgressIndicator(Modifier.size(34.dp), color = Color.White,
+                    trackColor = Color.White.copy(alpha = .2f), strokeWidth = 3.dp)
+                else Icon(if (state.ended) Icons.Default.Replay else if (state.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                     if (state.ended) "Смотреть сначала" else if (state.playing) "Пауза" else "Воспроизвести",
-                    tint = PageBg, modifier = Modifier.size(if (fullscreen) 34.dp else 29.dp))
+                    tint = Color.White, modifier = Modifier.size(if (fullscreen) 42.dp else 36.dp))
             }
             PlayerIconButton(Icons.Default.Forward10, "Вперёд на 10 секунд",
-                onClick = { onInteraction(); onSkip(10_000) }, enabled = seekEnabled)
+                { onInteraction(); onSkip(10_000) }, seekEnabled)
         }
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(playbackTime(position), fontFamily = FontFamily.Monospace, color = Accent,
-                    fontWeight = FontWeight.Medium, fontSize = 11.sp)
-                Text(if (state.durationMs > 0) playbackTime(state.durationMs) else "--:--",
-                    fontFamily = FontFamily.Monospace, color = Muted, fontSize = 11.sp)
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(playbackTime(position) + " / " + if (state.durationMs > 0) playbackTime(state.durationMs) else "--:--",
+                    color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                if (state.buffering) Text("Буферизация…", color = Color.White.copy(alpha = .8f), fontSize = 11.sp)
+                PlayerIconButton(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                    if (fullscreen) "Выйти из полного экрана" else "Во весь экран",
+                    { onInteraction(); onToggleFullscreen() })
             }
-            Slider(value = fraction, enabled = seekEnabled,
-                onValueChange = { scrubFraction = it; onScrubbing(true); onInteraction() },
-                onValueChangeFinished = {
-                    scrubFraction?.let { onSeek(seekPosition(it, state.durationMs)) }
-                    scrubFraction = null; onScrubbing(false); onInteraction()
-                },
-                modifier = Modifier.fillMaxWidth().height(32.dp),
-                colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent,
-                    inactiveTrackColor = SurfaceTwo, disabledThumbColor = Muted,
-                    disabledActiveTrackColor = SurfaceTwo, disabledInactiveTrackColor = SurfaceTwo))
+            Canvas(Modifier.fillMaxWidth().height(24.dp).padding(horizontal = 12.dp)
+                .semantics {
+                    contentDescription = "Позиция воспроизведения"
+                    progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                    if (!seekEnabled) disabled()
+                    setProgress { value ->
+                        if (!seekEnabled) false else {
+                            latestSeek(seekPosition(value, state.durationMs)); latestInteraction(); true
+                        }
+                    }
+                }.pointerInput(state.durationMs, seekEnabled) {
+                    if (seekEnabled) detectTapGestures { point ->
+                        latestSeek(seekPosition(point.x / size.width.coerceAtLeast(1), state.durationMs))
+                        latestInteraction()
+                    }
+                }.pointerInput(state.durationMs, seekEnabled) {
+                    if (seekEnabled) detectDragGestures(
+                        onDragStart = { point ->
+                            scrubFraction = (point.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            latestScrubbing(true); latestInteraction()
+                        }, onDragEnd = {
+                            scrubFraction?.let { latestSeek(seekPosition(it, state.durationMs)) }
+                            scrubFraction = null; latestScrubbing(false); latestInteraction()
+                        }, onDragCancel = { scrubFraction = null; latestScrubbing(false) }
+                    ) { change, _ ->
+                        change.consume()
+                        scrubFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    }
+                }) {
+                val inset = 6.dp.toPx()
+                val width = (size.width - 2 * inset).coerceAtLeast(0f)
+                val y = size.height / 2
+                val start = Offset(inset, y)
+                drawLine(Color.White.copy(alpha = .24f), start, Offset(inset + width, y), 3.dp.toPx(), StrokeCap.Round)
+                drawLine(Color.White.copy(alpha = .48f), start, Offset(inset + width * buffered, y), 3.dp.toPx(), StrokeCap.Round)
+                drawLine(Accent, start, Offset(inset + width * fraction, y), 3.dp.toPx(), StrokeCap.Round)
+                if (seekEnabled) drawCircle(Accent, if (scrubFraction != null) 7.dp.toPx() else 5.dp.toPx(), Offset(inset + width * fraction, y))
+            }
+        }
+    }
+}
+
+/** Kept under the buttons so gestures never steal presses from controls or captions menus. */
+@Composable
+internal fun PlayerGestureSurface(canSeek: Boolean, onTap: () -> Unit, onSkip: (Long) -> Unit,
+    onHoldSpeed: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    var feedback by remember { mutableIntStateOf(0) }
+    var feedbackVersion by remember { mutableIntStateOf(0) }
+    var held by remember { mutableStateOf(false) }
+    val tap by rememberUpdatedState(onTap)
+    val skip by rememberUpdatedState(onSkip)
+    val hold by rememberUpdatedState(onHoldSpeed)
+    LaunchedEffect(feedbackVersion) { delay(800); feedback = 0 }
+    DisposableEffect(Unit) { onDispose { hold(false) } }
+    Box(modifier.testTag("player-gesture-surface").semantics {
+        contentDescription = "Область видео"
+        onClick(label = "Показать управление") { tap(); true }
+    }.pointerInput(canSeek) {
+        detectTapGestures(onTap = { tap() }, onDoubleTap = { point ->
+            if (canSeek) {
+                val delta = if (point.x < size.width / 2) -10_000L else 10_000L
+                feedback = (if ((feedback < 0) == (delta < 0)) feedback else 0) + (delta / 1000).toInt()
+                feedbackVersion++; skip(delta)
+            }
+        }, onLongPress = { if (canSeek) { held = true; hold(true) } }, onPress = {
+            try { tryAwaitRelease() } finally { if (held) { held = false; hold(false) } }
+        })
+    }) {
+        if (feedback != 0) Surface(Modifier.align(if (feedback < 0) Alignment.CenterStart else Alignment.CenterEnd)
+            .padding(horizontal = 28.dp), shape = CircleShape, color = Color.Black.copy(alpha = .6f)) {
+            Column(Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(if (feedback < 0) Icons.Default.FastRewind else Icons.Default.FastForward, null, tint = Color.White)
+                Text("${kotlin.math.abs(feedback)} с", color = Color.White, fontSize = 12.sp)
+            }
+        }
+        if (held) Surface(Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+            shape = RoundedCornerShape(24.dp), color = Color.Black.copy(alpha = .75f)) {
+            Text("▶▶  2×", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Color.White, fontWeight = FontWeight.Bold)
         }
     }
 }

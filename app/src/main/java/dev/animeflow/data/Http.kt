@@ -32,6 +32,7 @@ internal suspend fun <T> Call.readCancellable(read: (Response) -> T): T =
 
 internal object Http {
     private val client = OkHttpClient.Builder()
+        .dispatcher(Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = 8 })
         .connectTimeout(7, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .callTimeout(18, TimeUnit.SECONDS)
@@ -66,7 +67,8 @@ internal object Http {
         }
     }
 
-    suspend fun jsonGet(url: String): JSONObject = readJson(Request.Builder().url(url).build())
+    suspend fun jsonGet(url: String, headers: Map<String, String> = emptyMap()): JSONObject = readJson(
+        Request.Builder().url(url).apply { headers.forEach { (name, value) -> header(name, value) } }.build())
 
     suspend fun textGet(url: String, referer: String = "https://kaa.lt/"): String = client.newCall(Request.Builder().url(url)
         .header("User-Agent", "Mozilla/5.0 (Android; AnimeFlow)")

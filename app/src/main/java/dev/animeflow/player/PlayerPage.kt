@@ -8,6 +8,8 @@ import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -74,6 +76,9 @@ fun PlayerPage(
     var error by remember(show.provider, show.slug, episode.slug) { mutableStateOf<String?>(null) }
     var pending by remember(show.provider, show.slug, episode.slug) { mutableStateOf(true) }
     var fullscreen by remember(show.provider, show.slug, episode.slug) { mutableStateOf(false) }
+    var playbackReady by remember(show.provider, show.slug, episode.slug) { mutableStateOf(false) }
+    var favorite by remember(anime.id) { mutableStateOf(store.isFavorite(anime.id)) }
+    LaunchedEffect(anime.id) { store.recordWatch(anime) }
     var retryAttempt by remember(show.provider, show.slug, episode.slug) { mutableIntStateOf(0) }
     var failedUrls by remember(show.provider, show.slug, episode.slug) {
         mutableStateOf<Set<String>>(emptySet())
@@ -116,6 +121,7 @@ fun PlayerPage(
         suspend fun accept(candidates: List<StreamInfo>) {
             if (candidates.isEmpty()) return
             StreamRanking.probeAndRank(candidates) { verified ->
+                source.cacheVerified(show, episode, listOf(verified))
                 servers = StreamRanking.rank(servers + verified)
                 val current = stream
                 if (current != null) servers.firstOrNull { it.url == current.url }?.let { enriched ->
@@ -131,9 +137,8 @@ fun PlayerPage(
         supervisorScope {
             launch {
                 try {
-                    val direct = source.streams(show, episode)
+                    val direct = source.streams(show, episode) { accept(it) }
                     if (direct.isEmpty()) sourceError = "Источник не предоставил видеопоток."
-                    else accept(direct)
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (e: Exception) {
@@ -153,7 +158,18 @@ fun PlayerPage(
         pending = false
     }
 
+    LaunchedEffect(playbackReady, episodeList, show.provider, show.slug, episode.slug) {
+        if (playbackReady) {
+            val next = episodeList.firstOrNull { it.number > episode.number } ?: return@LaunchedEffect
+            delay(2500)
+            try { source.preload(show, next) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { /* Next-episode prefetch must never interrupt playback. */ }
+        }
+    }
+
     val handlePlaybackFailure: (StreamInfo, String) -> Unit = { failed, reason ->
+        source.reject(show, episode, failed)
         failedUrls = failedUrls + failed.url
         if (stream?.url == failed.url) {
             val next = servers.firstOrNull { it.url !in failedUrls }
@@ -170,26 +186,18 @@ fun PlayerPage(
 
     Column(modifier.fillMaxSize().background(PageBg)
         .then(if (fullscreen) Modifier else Modifier.systemBarsPadding())) {
-        if (!fullscreen) Row(
-            Modifier.fillMaxWidth().padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", onBack)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Серия ${episode.number}", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                Text(anime.title, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-
         val frameModifier = if (fullscreen) Modifier.fillMaxWidth().weight(1f)
             else Modifier.fillMaxWidth().aspectRatio(16f / 9f)
         when {
             pending -> Box(frameModifier.background(SurfaceOne), contentAlignment = Alignment.Center) {
                 PlayerLoadingIndicator("Подключаем видеопоток…")
+                PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", onBack,
+                    modifier = Modifier.align(Alignment.TopStart).padding(4.dp))
             }
             error != null -> Box(frameModifier.background(SurfaceOne), contentAlignment = Alignment.Center) {
-                Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", onBack,
+                    modifier = Modifier.align(Alignment.TopStart).padding(4.dp))
+                Column(Modifier.padding(horizontal = 52.dp, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Default.ErrorOutline, null, tint = Accent, modifier = Modifier.size(28.dp))
                     Spacer(Modifier.height(8.dp))
                     Text(error.orEmpty(), color = Muted, fontSize = 12.sp, maxLines = 3,
@@ -211,7 +219,8 @@ fun PlayerPage(
                     stream = chosen
                 },
                 onStreamFailed = { failed, reason -> handlePlaybackFailure(failed, reason) },
-                fullscreen = fullscreen, onToggleFullscreen = { fullscreen = !fullscreen }
+                fullscreen = fullscreen, onToggleFullscreen = { fullscreen = !fullscreen },
+                title = anime.title, onBack = onBack, onReady = { playbackReady = true }
             )
         }
 
@@ -223,7 +232,8 @@ fun PlayerPage(
             },
             onSelect = onEpisodeChange,
             onRetry = { source.invalidate(anime.id); episodeRetry++ },
-            modifier = Modifier.fillMaxWidth().weight(1f)
+            modifier = Modifier.fillMaxWidth().weight(1f), synopsis = anime.synopsis,
+            favorite = favorite, onFavorite = { favorite = store.toggleFavorite(anime.id) }
         )
     }
 }
@@ -317,8 +327,9 @@ private fun selectVideoQuality(player: ExoPlayer, option: PlayerTrack?) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EmbeddedPlayer(
+internal fun EmbeddedPlayer(
     stream: StreamInfo,
     animeId: Int,
     episodeNumber: Int,
@@ -327,11 +338,15 @@ private fun EmbeddedPlayer(
     onSelectServer: (StreamInfo) -> Unit,
     onStreamFailed: (StreamInfo, String) -> Unit,
     fullscreen: Boolean,
-    onToggleFullscreen: () -> Unit
+    onToggleFullscreen: () -> Unit,
+    title: String,
+    onBack: () -> Unit,
+    onReady: () -> Unit
 ) {
     val context = LocalContext.current
     var playbackError by remember(stream.url) { mutableStateOf<String?>(null) }
     val latestFailure by rememberUpdatedState(onStreamFailed)
+    val latestReady by rememberUpdatedState(onReady)
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val subtitleConfigs = remember(stream.subtitles) {
@@ -403,6 +418,7 @@ private fun EmbeddedPlayer(
     var playWhenReady by remember(exo) { mutableStateOf(exo.playWhenReady) }
     var positionMs by remember(exo) { mutableLongStateOf(exo.currentPosition) }
     var durationMs by remember(exo) { mutableLongStateOf(exo.duration.coerceAtLeast(0)) }
+    var bufferedPositionMs by remember(exo) { mutableLongStateOf(0) }
     var videoHeight by remember(exo) { mutableIntStateOf(0) }
     var controlInteraction by remember(exo) { mutableIntStateOf(0) }
     var scrubbing by remember(exo) { mutableStateOf(false) }
@@ -430,6 +446,8 @@ private fun EmbeddedPlayer(
     var settingsMenu by remember(exo) { mutableStateOf(false) }
     var settingsSection by remember(exo) { mutableStateOf("root") }
     var speed by remember(exo) { mutableFloatStateOf(1f) }
+    var temporarySpeed by remember(exo) { mutableStateOf(false) }
+    val settingsSheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
@@ -457,6 +475,7 @@ private fun EmbeddedPlayer(
 
             override fun onPlaybackStateChanged(state: Int) {
                 playbackState = state
+                if (state == Player.STATE_READY) latestReady()
                 if (state == Player.STATE_ENDED) {
                     store.save(animeId, episodeNumber, 0L)
                 }
@@ -486,6 +505,7 @@ private fun EmbeddedPlayer(
         while (true) {
             positionMs = exo.currentPosition.coerceAtLeast(0)
             durationMs = exo.duration.coerceAtLeast(0)
+            bufferedPositionMs = exo.bufferedPosition.coerceAtLeast(0)
             videoHeight = exo.videoFormat?.height?.coerceAtLeast(0) ?: 0
             delay(300)
         }
@@ -515,7 +535,7 @@ private fun EmbeddedPlayer(
                     player = exo
                     useController = false
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                    setShutterBackgroundColor(android.graphics.Color.rgb(11, 14, 23))
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
                     setKeepContentOnPlayerReset(true)
                     subtitleView?.setApplyEmbeddedStyles(true)
                     // Only video/subtitles belong to PlayerView. All visual controls
@@ -527,13 +547,21 @@ private fun EmbeddedPlayer(
                 it.player = exo
                 it.keepScreenOn = isPlaying
                 // Default-position captions remain above the themed seek controls.
-                it.subtitleView?.setBottomPaddingFraction(if (controlsVisible || settingsMenu) .28f else .08f)
+                it.subtitleView?.setBottomPaddingFraction(if (controlsVisible || settingsMenu) { if (fullscreen) .18f else .32f } else .08f)
             }
         )
-        Box(Modifier.fillMaxSize().clickable(
-            interactionSource = remember { MutableInteractionSource() }, indication = null,
-            onClickLabel = if (controlsVisible) "Скрыть управление" else "Показать управление"
-        ) { controlsVisible = if (isPlaying) !controlsVisible else true; controlInteraction++ })
+        PlayerGestureSurface(
+            canSeek = durationMs > 0 && exo.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM),
+            onTap = { controlsVisible = if (isPlaying) !controlsVisible else true; controlInteraction++ },
+            onSkip = { delta ->
+                val target = (exo.currentPosition + delta).coerceIn(0, durationMs.coerceAtLeast(0))
+                exo.seekTo(target); positionMs = target; controlInteraction++
+            }, onHoldSpeed = { held ->
+                if (held != temporarySpeed) {
+                    temporarySpeed = held
+                    exo.setPlaybackSpeed(if (held) 2f else speed)
+                }
+            }, modifier = Modifier.fillMaxSize())
         androidx.compose.animation.AnimatedVisibility(visible = controlsVisible || settingsMenu,
             modifier = Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
             PlayerChrome(
@@ -541,7 +569,8 @@ private fun EmbeddedPlayer(
                     playing = playWhenReady && playbackState != Player.STATE_ENDED,
                     buffering = playbackState == Player.STATE_BUFFERING,
                     ended = playbackState == Player.STATE_ENDED,
-                    canSeek = exo.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)),
+                    canSeek = exo.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM),
+                    bufferedPositionMs = bufferedPositionMs),
                 episodeNumber = episodeNumber, fullscreen = fullscreen,
                 onPlayPause = {
                     if (playbackState == Player.STATE_ENDED) { exo.seekTo(0); exo.play() }
@@ -553,17 +582,26 @@ private fun EmbeddedPlayer(
                     exo.seekTo(target); positionMs = target
                 },
                 onToggleFullscreen = onToggleFullscreen, onInteraction = interact,
+                title = title, onBack = { if (fullscreen) onToggleFullscreen() else onBack() },
                 onScrubbing = { scrubbing = it },
                 settings = {
             Box {
             PlayerIconButton(Icons.Default.Settings, "Настройки плеера", onClick = {
                 interact(); settingsSection = "root"; settingsMenu = true
             })
-            DropdownMenu(
-                expanded = settingsMenu,
-                onDismissRequest = { settingsMenu = false },
-                modifier = Modifier.widthIn(min = 230.dp, max = 340.dp).heightIn(max = 320.dp)
+            if (settingsMenu) ModalBottomSheet(
+                onDismissRequest = { settingsMenu = false }, sheetState = settingsSheet,
+                containerColor = SurfaceOne, contentColor = Color.White
             ) {
+                Column(Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()).navigationBarsPadding()) {
+                Text(when (settingsSection) {
+                    "servers" -> "Серверы воспроизведения"
+                    "subs" -> "Субтитры"
+                    "quality" -> "Качество видео"
+                    "audio" -> "Аудиодорожка"
+                    "speed" -> "Скорость воспроизведения"
+                    else -> "Настройки плеера"
+                }, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                 if (settingsSection == "root") {
                     DropdownMenuItem(
                         text = { Text("Сервер · ${stream.server}") },
@@ -734,6 +772,7 @@ private fun EmbeddedPlayer(
                         }
                     }
                 }
+                }
             }
         }
                 }, modifier = Modifier.fillMaxSize()
@@ -741,14 +780,16 @@ private fun EmbeddedPlayer(
         }
         }
 
-        if (!fullscreen) Row(Modifier.fillMaxWidth().background(SurfaceOne).padding(horizontal = 16.dp, vertical = 12.dp),
+        if (!fullscreen) Row(Modifier.fillMaxWidth().clickable {
+            interact(); settingsSection = "servers"; settingsMenu = true
+        }.padding(horizontal = 12.dp, vertical = 9.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Dns, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
             Text(stream.server, Modifier.weight(1f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val selectedAudio = audios.firstOrNull { it.group.isTrackSelected(it.index) }
             val info = listOfNotNull(videoHeight.takeIf { it > 0 }?.let { "${it}p" },
                 selectedAudio?.language?.takeIf { it.isNotBlank() }?.uppercase(),
-                if (selectedSubtitle != null && !textDisabled) selectedSubtitle.label else "Субтитры: выкл.")
+                if (stream.hardSub) "Встроенные субтитры" else if (selectedSubtitle != null && !textDisabled) selectedSubtitle.label else "Субтитры: выкл.")
             Text(info.joinToString(" · "), fontSize = 11.sp, color = Muted,
                 modifier = Modifier.widthIn(max = 190.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
