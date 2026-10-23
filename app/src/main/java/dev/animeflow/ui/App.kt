@@ -114,7 +114,8 @@ fun AnimeFlowApp() {
                     onBack = { appModel.tab(Page.Home) })
             }
             Page.Favorites -> savedPages.SaveableStateProvider("library") {
-                FavoritesPage(Modifier.padding(padding), libraryModel, manager, onOpen = appModel::open)
+                FavoritesPage(Modifier.padding(padding), libraryModel, manager,
+                    onOpen = appModel::open, onBrowse = { appModel.tab(Page.Home) })
             }
             is Page.Detail -> savedPages.SaveableStateProvider("detail-${current.anime.id}") { DetailPage(Modifier.padding(padding), current.anime, detailModel, store,
                 onBack = goBack, onPlay = appModel::play) }
