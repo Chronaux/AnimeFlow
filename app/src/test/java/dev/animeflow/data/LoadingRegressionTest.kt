@@ -45,10 +45,10 @@ class LoadingRegressionTest {
         assertEquals(2, task.await().size)
     }
 
-    @Test fun catalogOmitsDescriptionsAndOversizedCovers() {
+    @Test fun catalogOmitsDescriptionsAndRequestsHighQualityCovers() {
         val query = buildAniListDiscoverPayload("", false).getString("query")
         assertFalse(query.contains("description"))
-        assertFalse(query.contains("extraLarge"))
+        assertTrue(query.contains("coverImage { extraLarge large }"))
         assertTrue(query.contains("idMal"))
     }
 
