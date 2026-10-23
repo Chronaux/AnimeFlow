@@ -15,11 +15,11 @@ internal class AnimeDunyaSource {
 
     fun invalidate() { cache.clear() }
 
-    fun show(anime: Anime): KaaShow? = anime.malId?.takeIf { it > 0 }?.let {
-        KaaShow(it.toString(), anime.title, "", anime.year, 100, "dunya")
+    fun show(anime: Anime): ProviderTitle? = anime.malId?.takeIf { it > 0 }?.let {
+        ProviderTitle(it.toString(), anime.title, "", anime.year, 100, "dunya")
     }
 
-    suspend fun episodes(show: KaaShow): List<Episode> {
+    suspend fun episodes(show: ProviderTitle): List<Episode> {
         val id = show.slug.toIntOrNull()?.takeIf { it > 0 } ?: return emptyList()
         return locks[(show.slug.hashCode() and Int.MAX_VALUE) % locks.size].withLock {
             cache[show.slug]?.takeIf { it.first > System.currentTimeMillis() }?.let { return@withLock it.second }
@@ -40,7 +40,7 @@ internal class AnimeDunyaSource {
         }
     }
 
-    suspend fun streams(show: KaaShow, episode: Episode): List<StreamInfo> {
+    suspend fun streams(show: ProviderTitle, episode: Episode): List<StreamInfo> {
         val id = show.slug.toIntOrNull()?.takeIf { it > 0 } ?: return emptyList()
         val html = Http.textGet("$base/en/play/$id/${episode.number}", "$base/")
         return parseStreams(html)

@@ -36,7 +36,7 @@ import dev.animeflow.ui.state.*
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel, store: WatchStore,
-    onBack: () -> Unit, onPlay: (Anime, KaaShow, Episode) -> Unit) {
+    onBack: () -> Unit, onPlay: (Anime, ProviderTitle, Episode) -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
     val watch by store.snapshot.collectAsStateWithLifecycle()
     val candidates = state.shows

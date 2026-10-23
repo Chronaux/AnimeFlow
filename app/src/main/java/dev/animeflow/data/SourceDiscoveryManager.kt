@@ -19,18 +19,18 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** One application-scoped discovery per title, shared by catalog and detail screens. */
 data class SourceDiscoveryState(
-    val shows: List<KaaShow> = emptyList(),
+    val shows: List<ProviderTitle> = emptyList(),
     val loading: Boolean = false,
     val error: String? = null,
     val checkedAt: Long = 0L
 )
 
 class SourceDiscoveryManager(
-    private val discover: suspend (Anime, (KaaShow) -> Unit) -> Unit,
+    private val discover: suspend (Anime, (ProviderTitle) -> Unit) -> Unit,
     private val invalidate: (Int) -> Unit = {},
     private val isMetered: () -> Boolean = { false }
 ) {
-    constructor(source: KaaSource, isMetered: () -> Boolean = { false }) :
+    constructor(source: SourceResolver, isMetered: () -> Boolean = { false }) :
         this({ anime, callback -> source.discoverAvailable(anime, callback) }, source::invalidate, isMetered)
 
     private class Entry {
@@ -129,12 +129,14 @@ class SourceDiscoveryManager(
         entry.state.update { it.copy(loading = true, error = null) }
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val thisJob = currentCoroutineContext()[Job]
+            var completed = false
             try {
                 if (foreground) scan(anime, entry)
                 else backgroundPermits.withPermit {
                     synchronized(lock) { entry.started = true }
                     scan(anime, entry)
                 }
+                completed = true
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
@@ -142,7 +144,7 @@ class SourceDiscoveryManager(
             } finally {
                 synchronized(lock) {
                     if (entry.job === thisJob) {
-                        entry.lastCompleted = System.currentTimeMillis()
+                        entry.lastCompleted = if (completed) System.currentTimeMillis() else 0L
                         entry.job = null
                         entry.started = false
                         entry.state.update { it.copy(loading = false, checkedAt = System.currentTimeMillis()) }
@@ -155,11 +157,13 @@ class SourceDiscoveryManager(
     }
 
     private suspend fun scan(anime: Anime, entry: Entry) {
+        val job = currentCoroutineContext()[Job]
         discover(anime) { show ->
+            if (job?.isActive != true) return@discover
             entry.state.update { old ->
                 val combined = (old.shows.filterNot {
                     it.provider == show.provider && it.slug == show.slug
-                } + show).sortedWith(compareByDescending<KaaShow> { it.hasEnglishSubs }
+                } + show).sortedWith(compareByDescending<ProviderTitle> { it.hasEnglishSubs }
                     .thenBy { it.latencyMs ?: Long.MAX_VALUE })
                 old.copy(shows = combined, error = null)
             }

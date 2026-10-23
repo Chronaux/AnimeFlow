@@ -8,19 +8,20 @@ import dev.animeflow.diagnostics.LoadingMetrics
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-data class DetailState(val anime: Anime? = null, val shows: List<KaaShow> = emptyList(),
+data class DetailState(val anime: Anime? = null, val shows: List<ProviderTitle> = emptyList(),
     val loadingShows: Boolean = true, val sourceError: String? = null,
-    val selected: KaaShow? = null, val episodes: List<Episode> = emptyList(),
+    val selected: ProviderTitle? = null, val episodes: List<Episode> = emptyList(),
     val loadingEpisodes: Boolean = false, val episodeError: String? = null, val detailsError: Boolean = false)
 
 class DetailViewModel(private val saved: SavedStateHandle, private val repo: AniListRepository,
-    private val source: KaaSource, private val manager: SourceDiscoveryManager,
+    private val source: SourceResolver, private val manager: SourceDiscoveryManager,
     private val store: WatchStore, private val metrics: LoadingMetrics) : ViewModel() {
     private val mutableState = MutableStateFlow(DetailState())
     val state = mutableState.asStateFlow()
     private var observation: Job? = null
     private var detailsJob: Job? = null
     private var episodesJob: Job? = null
+    private var episodesFor: String? = null
     private var activeId: Int? = null
     private var finishDiscovery: (() -> Unit)? = null
 
@@ -48,7 +49,7 @@ class DetailViewModel(private val saved: SavedStateHandle, private val repo: Ani
                 val old = state.value.selected
                 mutableState.update { it.copy(shows = discovery.shows, loadingShows = discovery.loading,
                     sourceError = discovery.error, selected = selected) }
-                if (selected != null && (old == null || key(old) != key(selected) || (state.value.episodes.isEmpty() && episodesJob?.isActive != true)))
+                if (selected != null && (old == null || key(old) != key(selected) || episodesFor != key(selected)))
                     loadEpisodes(selected)
             }
         }
@@ -56,7 +57,9 @@ class DetailViewModel(private val saved: SavedStateHandle, private val repo: Ani
     }
     fun deactivate() {
         observation?.cancel(); observation = null
-        detailsJob?.cancel(); episodesJob?.cancel()
+        detailsJob?.cancel()
+        if (episodesJob?.isActive == true) episodesFor = null
+        episodesJob?.cancel()
     }
     private fun loadDetails(anime: Anime) {
         detailsJob?.cancel()
@@ -69,13 +72,14 @@ class DetailViewModel(private val saved: SavedStateHandle, private val repo: Ani
             catch (_: Exception) { mutableState.update { it.copy(detailsError = true) } }
         }
     }
-    fun select(show: KaaShow) {
+    fun select(show: ProviderTitle) {
         saved["selectedSource"] = key(show)
         mutableState.update { it.copy(selected = show) }
         loadEpisodes(show)
     }
-    private fun loadEpisodes(show: KaaShow) {
+    private fun loadEpisodes(show: ProviderTitle) {
         episodesJob?.cancel()
+        episodesFor = key(show)
         mutableState.update { it.copy(loadingEpisodes = true, episodeError = null, episodes = emptyList()) }
         episodesJob = viewModelScope.launch {
             try { val episodes = source.episodes(show)
@@ -89,10 +93,11 @@ class DetailViewModel(private val saved: SavedStateHandle, private val repo: Ani
     fun retry() {
         val anime = state.value.anime ?: return
         episodesJob?.cancel()
+        episodesFor = null
         mutableState.update { it.copy(episodes = emptyList(), selected = null) }
         finishDiscovery = metrics.start("first_compatible_source")
         manager.retry(anime)
         loadDetails(anime)
     }
-    private fun key(show: KaaShow) = show.provider + ":" + show.slug
+    private fun key(show: ProviderTitle) = show.provider + ":" + show.slug
 }

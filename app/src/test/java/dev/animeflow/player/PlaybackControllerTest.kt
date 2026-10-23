@@ -1,0 +1,128 @@
+package dev.animeflow.player
+
+import dev.animeflow.data.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.test.*
+import org.junit.Assert.*
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PlaybackControllerTest {
+    private val anime = Anime(7, "Title", "Title", "Title", "", "", "", 2026, 90, 12, emptyList())
+    private val title = ProviderTitle("show", "Title", "", 2026, 100, "primary")
+    private val episode = Episode(1, "ep1", "One")
+    private fun stream(name: String, english: Boolean = true, referer: String = "https://$name.example/") =
+        StreamInfo("https://cdn.example/$name.m3u8", referer, referer.trimEnd('/'), name,
+            if (english) listOf(SubtitleTrack("en", "English", "https://cdn.example/en.vtt")) else emptyList(),
+            latencyMs = 5, owner = StreamOwner(title, episode))
+    private class Sources(var primary: List<StreamInfo>, var backup: List<StreamInfo> = emptyList()) : PlaybackSources {
+        var waitForBackup = 0L; var primaryWait = 0L
+        var refreshes = 0; var refreshed: List<StreamInfo> = emptyList()
+        val rejected = mutableListOf<StreamInfo>()
+        override suspend fun episodes(show: ProviderTitle) = listOf(Episode(1, "ep1", "One"), Episode(2, "ep2", "Two"))
+        override suspend fun streams(show: ProviderTitle, episode: Episode, onCandidates: suspend (List<StreamInfo>) -> Unit): List<StreamInfo> {
+            delay(primaryWait)
+            onCandidates(primary); return primary
+        }
+        override suspend fun alternatives(anime: Anime, episodeNumber: Int, exclude: String?, onStreams: suspend (List<StreamInfo>) -> Unit) {
+            delay(waitForBackup); onStreams(backup)
+        }
+        override suspend fun verifyStreams(streams: List<StreamInfo>, onVerified: (StreamInfo) -> Unit) = streams.onEach(onVerified)
+        override suspend fun refresh(anime: Anime, stream: StreamInfo): List<StreamInfo> { refreshes++; return refreshed }
+        override suspend fun preload(show: ProviderTitle, episode: Episode) {}
+        override fun reject(stream: StreamInfo) { rejected += stream }
+        override fun invalidate(animeId: Int) {}
+    }
+    @Test fun failureOfSameUrlWithDifferentHeadersCanUseTheOtherVariant() = runTest {
+        val a = stream("one")
+        val b = a.copy(referer = "https://different.example/", server = "different")
+        val source = Sources(listOf(a), listOf(b))
+        val controller = PlaybackController(backgroundScope, source)
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent()
+        controller.failure(a, PlaybackFailureKind.UNAVAILABLE); runCurrent()
+        assertEquals(b.key, controller.state.value.stream?.key)
+        assertEquals(listOf(a), source.rejected)
+        controller.close()
+    }
+    @Test fun automaticRecoveryDoesNotDiscardEnglishSoftSubtitlesButManualChoiceIsAllowed() = runTest {
+        val primary = stream("primary"); val noSubs = stream("nosubs", false)
+        val controller = PlaybackController(backgroundScope, Sources(listOf(primary), listOf(noSubs)))
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent()
+        controller.failure(primary, PlaybackFailureKind.UNAVAILABLE); runCurrent()
+        assertEquals(PlaybackPhase.FAILED, controller.state.value.phase)
+        controller.select(noSubs)
+        assertEquals(noSubs, controller.state.value.stream)
+        controller.close()
+    }
+    @Test fun networkRetriesSameStreamOnceThenUsesBackup() = runTest {
+        val primary = stream("primary"); val reserve = stream("reserve")
+        val controller = PlaybackController(backgroundScope, Sources(listOf(primary), listOf(reserve)))
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent()
+        val revision = controller.state.value.revision
+        controller.failure(primary, PlaybackFailureKind.NETWORK)
+        advanceTimeBy(750); runCurrent()
+        assertEquals(primary.key, controller.state.value.stream?.key)
+        assertTrue(controller.state.value.revision > revision)
+        controller.failure(primary, PlaybackFailureKind.NETWORK); runCurrent()
+        assertEquals(reserve.key, controller.state.value.stream?.key)
+        controller.close()
+    }
+    @Test fun expiredSessionIsRefreshedBeforeSwitchingToAnotherProvider() = runTest {
+        val old = stream("expired"); val fresh = stream("fresh")
+        val source = Sources(listOf(old)).apply { refreshed = listOf(fresh) }
+        val controller = PlaybackController(backgroundScope, source)
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent()
+        controller.failure(old, PlaybackFailureKind.EXPIRED); runCurrent()
+        assertEquals(1, source.refreshes)
+        assertEquals(fresh, controller.state.value.stream)
+        controller.close()
+    }
+    @Test fun openingAnotherEpisodeCancelsStaleExtractionAndRecovery() = runTest {
+        val primary = stream("primary")
+        val source = Sources(listOf(primary)).apply { primaryWait = 1000 }
+        val controller = PlaybackController(backgroundScope, source)
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent()
+        source.primary = listOf(stream("second")); source.primaryWait = 0
+        controller.open(PlaybackRequest(anime, title, Episode(2, "ep2", "Two"))); runCurrent()
+        advanceTimeBy(2000); runCurrent()
+        assertEquals(2, controller.state.value.request?.episode?.number)
+        assertEquals("second", controller.state.value.stream?.server)
+        controller.close()
+    }
+    @Test fun lateCompatibleBackupCanRecoverWhileDiscoveryIsStillRunning() = runTest {
+        val primary = stream("primary"); val backup = stream("backup")
+        val source = Sources(listOf(primary), listOf(backup)).apply { waitForBackup = 1000 }
+        val controller = PlaybackController(backgroundScope, source)
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent()
+        controller.failure(primary, PlaybackFailureKind.UNAVAILABLE); runCurrent()
+        assertEquals(PlaybackPhase.RECOVERING, controller.state.value.phase)
+        advanceTimeBy(1100); runCurrent()
+        assertEquals(backup, controller.state.value.stream)
+        controller.close()
+    }
+    @Test fun recoveryBudgetPreventsEndlessRotatingExpiredUrls() = runTest {
+        val source = Sources(listOf(stream("initial")))
+        val controller = PlaybackController(backgroundScope, source)
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent()
+        repeat(4) { i ->
+            source.refreshed = listOf(stream("fresh$i"))
+            controller.failure(requireNotNull(controller.state.value.stream), PlaybackFailureKind.EXPIRED); runCurrent()
+        }
+        assertEquals(3, source.refreshes)
+        assertEquals(PlaybackPhase.FAILED, controller.state.value.phase)
+        controller.close()
+    }
+    @Test fun countdownCanBeCancelledAndDoesNotAdvanceWhileBackgrounded() = runTest {
+        val controller = PlaybackController(backgroundScope, Sources(listOf(stream("primary"))))
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent()
+        controller.ready(); controller.ended(); runCurrent()
+        advanceTimeBy(2000); controller.onStop()
+        advanceTimeBy(6000); runCurrent()
+        assertNull(controller.state.value.pendingEpisode)
+        controller.onStart(); runCurrent()
+        advanceTimeBy(5000); runCurrent()
+        assertEquals(2, controller.consumeNext()?.number)
+        assertNull(controller.consumeNext())
+        controller.close()
+    }
+}

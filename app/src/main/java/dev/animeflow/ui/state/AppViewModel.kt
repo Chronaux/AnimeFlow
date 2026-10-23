@@ -14,7 +14,7 @@ sealed interface Page {
     data object Favorites : Page
     data object Search : Page
     data class Detail(val anime: Anime) : Page
-    data class Player(val anime: Anime, val show: KaaShow, val episode: Episode) : Page
+    data class Player(val anime: Anime, val show: ProviderTitle, val episode: Episode) : Page
 }
 
 data class NavigationState(val page: Page = Page.Home, val origin: Page = Page.Home)
@@ -53,7 +53,7 @@ object NavigationCodec {
                     val episodeSlug = row.getString("episodeSlug")
                     require(number > 0 && slug.isNotBlank() && episodeSlug.isNotBlank())
                     require(provider in listOf("kaa", "anipm", "dunya") || provider.startsWith("anivexa:"))
-                    Page.Player(anime, KaaShow(slug, row.optString("showTitle"), row.optString("originalTitle"),
+                    Page.Player(anime, ProviderTitle(slug, row.optString("showTitle"), row.optString("originalTitle"),
                         row.optInt("showYear").takeIf { it > 0 }, row.optInt("score"), provider),
                         Episode(number, episodeSlug, row.optString("episodeTitle")))
                 }
@@ -77,7 +77,7 @@ class AppViewModel(private val saved: SavedStateHandle, val container: AppContai
         container.discovery.open(anime)
         navigate(NavigationState(Page.Detail(anime), navigation.value.page))
     }
-    fun play(anime: Anime, show: KaaShow, episode: Episode) =
+    fun play(anime: Anime, show: ProviderTitle, episode: Episode) =
         navigate(navigation.value.copy(page = Page.Player(anime, show, episode)))
     fun next(episode: Episode) {
         val current = navigation.value.page as? Page.Player ?: return

@@ -19,7 +19,7 @@ internal class AnivexaSource {
     private val base = "https://lvrcdn2.rewcrew.lv"
     // Focus on direct-stream providers observed to return usable video.
     // Do not probe embed-only/no-result providers on every details screen.
-    private val providers = listOf(
+    internal val providerIds = listOf(
         "anineko", "anizone", "anikoto", "reanime", "mkissa", "anibd", "kaa",
         "animedunya", "senshi"
     )
@@ -49,8 +49,16 @@ internal class AnivexaSource {
         }
     }
 
-    suspend fun discoverProgressively(anime: Anime, onFound: suspend (KaaShow) -> Unit) = supervisorScope {
-        providers.forEach { provider ->
+    suspend fun find(anime: Anime, provider: String): ProviderTitle? {
+        require(provider in providerIds)
+        val rows = index(anime.id, provider).optJSONObject(provider)
+            ?.optJSONObject("episodes")?.optJSONArray("sub")
+        return if (rows != null && rows.length() > 0)
+            ProviderTitle(anime.id.toString(), anime.title, "", anime.year, 100, "anivexa:$provider") else null
+    }
+
+    suspend fun discoverProgressively(anime: Anime, onFound: suspend (ProviderTitle) -> Unit) = supervisorScope {
+        providerIds.forEach { provider ->
             launch {
                 try {
                     val rows = withTimeoutOrNull(6500) {
@@ -58,17 +66,17 @@ internal class AnivexaSource {
                             ?.optJSONObject("episodes")?.optJSONArray("sub")
                     }
                     if (rows != null && rows.length() > 0)
-                        onFound(KaaShow(anime.id.toString(), anime.title, "", anime.year, 100, "anivexa:$provider"))
+                        onFound(ProviderTitle(anime.id.toString(), anime.title, "", anime.year, 100, "anivexa:$provider"))
                 } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
                 catch (_: Exception) { }
             }
         }
     }
 
-    suspend fun episodes(show: KaaShow): List<Episode> {
+    suspend fun episodes(show: ProviderTitle): List<Episode> {
         val id = show.slug.toIntOrNull()?.takeIf { it > 0 } ?: return emptyList()
         val provider = show.provider.removePrefix("anivexa:")
-        if (provider !in providers) return emptyList()
+        if (provider !in providerIds) return emptyList()
         val rows = index(id, provider).optJSONObject(provider)
             ?.optJSONObject("episodes")?.optJSONArray("sub") ?: return emptyList()
         return (0 until rows.length()).mapNotNull { i ->
@@ -92,10 +100,10 @@ internal class AnivexaSource {
         }
     }
 
-    suspend fun streams(show: KaaShow, episode: Episode): List<StreamInfo> {
+    suspend fun streams(show: ProviderTitle, episode: Episode): List<StreamInfo> {
         val id = show.slug.toIntOrNull()?.takeIf { it > 0 } ?: return emptyList()
         val provider = show.provider.removePrefix("anivexa:")
-        if (provider !in providers || !validWatchPath(episode.slug, provider, id)) return emptyList()
+        if (provider !in providerIds || !validWatchPath(episode.slug, provider, id)) return emptyList()
         return parseStreamResponse(provider, Http.jsonGet("$base/${episode.slug}"))
     }
 
