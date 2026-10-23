@@ -124,7 +124,7 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
                 Spacer(Modifier.weight(1f))
                 val count = listOfNotNull(genre, year, status).size
                 FilterChip(selected = count > 0, onClick = { filterSheet = true },
-                    label = { Text(if (count > 0) "Фильтры (\$count)" else "Фильтры", fontSize = 13.sp) },
+                    label = { Text(if (count > 0) "Фильтры ($count)" else "Фильтры", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Tune, null, Modifier.size(18.dp)) },
                     shape = RoundedCornerShape(10.dp))
             }
