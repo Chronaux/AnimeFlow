@@ -23,6 +23,7 @@ interface PlaybackSources {
     suspend fun refresh(anime: Anime, stream: StreamInfo): List<StreamInfo>
     suspend fun preload(show: ProviderTitle, episode: Episode)
     fun reject(stream: StreamInfo)
+    fun registerTitle(animeId: Int, title: ProviderTitle) {}
     fun invalidate(animeId: Int)
 }
 
@@ -42,6 +43,7 @@ class SourceResolver(
     private val metadata = SourceMetadataStore(persistentDir, registry.keys, ioDispatcher)
     private data class Cached<T>(val until: Long, val data: T)
     private val discoveries = ConcurrentHashMap<Int, Cached<List<ProviderTitle>>>()
+    private val knownTitles = ConcurrentHashMap<Int, Cached<ConcurrentHashMap<String, ProviderTitle>>>()
     private val episodeCache = ConcurrentHashMap<String, Cached<List<Episode>>>()
     private val verifiedCache = ConcurrentHashMap<String, Cached<List<StreamInfo>>>()
     private val extractionComplete = ConcurrentHashMap<String, Long>()
@@ -83,6 +85,7 @@ class SourceResolver(
         val errors = java.util.Collections.synchronizedList(ArrayList<SourceFailure>())
         val permits = Semaphore(6)
         suspend fun check(show: ProviderTitle) {
+            registerTitle(anime.id, show)
             if (!checked.add(titleKey(show))) return
             permits.withPermit {
                 try {
@@ -188,6 +191,7 @@ class SourceResolver(
                     suspend fun accept(rows: List<ProviderTitle>) {
                         for (show in rows.filter { plausible(anime, it, adapter.id) }.take(2)) {
                             if (!seen.add(titleKey(show))) continue
+                            registerTitle(anime.id, show)
                             val ep = episodes(show).firstOrNull { it.number == episodeNumber } ?: continue
                             streams(show, ep, onStreams)
                         }
@@ -214,8 +218,17 @@ class SourceResolver(
     override suspend fun preload(show: ProviderTitle, episode: Episode) {
         streams(show, episode) { candidates -> verifyStreams(candidates) {} }
     }
+    override fun registerTitle(animeId: Int, title: ProviderTitle) {
+        val entry = knownTitles.compute(animeId) { _, old ->
+            Cached(now() + 3 * 86_400_000L, old?.data ?: ConcurrentHashMap())
+        } ?: return
+        entry.data[titleKey(title)] = title
+        if (knownTitles.size > 256) knownTitles.entries.filter { it.key != animeId }
+            .sortedBy { it.value.until }.take(32).forEach { knownTitles.remove(it.key, it.value) }
+    }
     override fun invalidate(animeId: Int) {
-        val shows = discoveries.remove(animeId)?.data.orEmpty()
+        val shows = (discoveries.remove(animeId)?.data.orEmpty() +
+            knownTitles.remove(animeId)?.data?.values.orEmpty()).distinctBy(::titleKey)
         metadata.invalidate(animeId, shows)
         for (show in shows) {
             registry[show.provider]?.invalidateTitle(show)

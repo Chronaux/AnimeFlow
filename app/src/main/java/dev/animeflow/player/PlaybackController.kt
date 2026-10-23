@@ -34,6 +34,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     private var recoveries = 0
     private var requireEnglish = false
     private var nextCancelled = false
+    private var foreground = true
 
     fun open(request: PlaybackRequest, force: Boolean = false) {
         if (!force && state.value.request == request && state.value.phase != PlaybackPhase.IDLE) return
@@ -41,6 +42,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
         failed.clear(); retried.clear(); refreshed.clear(); recoveries = 0; requireEnglish = false; nextCancelled = false
         mutableState.value = PlaybackState(request = request, phase = PlaybackPhase.RESOLVING,
             autoNext = state.value.autoNext, loadingEpisodes = true)
+        sources.registerTitle(request.anime.id, request.show)
         loadEpisodes()
         val epoch = generation
         discovering = true
@@ -175,7 +177,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
         if (enabled && state.value.ended) startCountdown() else cancelNext()
     }
     private fun startCountdown() {
-        if (!state.value.autoNext || nextCancelled) return
+        if (!foreground || !state.value.autoNext || nextCancelled) return
         val episode = state.value.request?.episode ?: return
         val next = state.value.episodes.firstOrNull { it.number > episode.number } ?: return
         countdown?.cancel()
@@ -186,10 +188,11 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
         }
     }
     fun onStop() {
+        foreground = false
         countdown?.cancel(); preload?.cancel()
         mutableState.update { it.copy(nextCountdown = null, pendingEpisode = null) }
     }
-    fun onStart() { if (state.value.ended) startCountdown() }
+    fun onStart() { foreground = true; if (state.value.ended) startCountdown() }
     fun cancelNext() { nextCancelled = true; countdown?.cancel(); mutableState.update { it.copy(nextCountdown = null) } }
     fun consumeNext(): Episode? = state.value.pendingEpisode.also { mutableState.update { row -> row.copy(pendingEpisode = null) } }
     private fun stopJobs() {

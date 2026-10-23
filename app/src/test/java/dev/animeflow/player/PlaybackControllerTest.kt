@@ -117,6 +117,8 @@ class PlaybackControllerTest {
         controller.open(PlaybackRequest(anime, title, episode)); runCurrent()
         controller.ready(); controller.ended(); runCurrent()
         advanceTimeBy(2000); controller.onStop()
+        // A queued native ENDED event may arrive after the lifecycle STOP event.
+        controller.ended(); runCurrent()
         advanceTimeBy(6000); runCurrent()
         assertNull(controller.state.value.pendingEpisode)
         controller.onStart(); runCurrent()

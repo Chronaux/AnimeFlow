@@ -140,7 +140,10 @@ class SourceDiscoveryManager(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
-                entry.state.update { it.copy(error = failure.message ?: "Источник временно недоступен") }
+                synchronized(lock) {
+                    if (entry.job === thisJob) entry.state.update {
+                        it.copy(error = failure.message ?: "Источник временно недоступен") }
+                }
             } finally {
                 synchronized(lock) {
                     if (entry.job === thisJob) {

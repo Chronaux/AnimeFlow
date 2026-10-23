@@ -86,4 +86,17 @@ class SourceResolverTest {
         assertEquals(0, primary.invalidations)
         assertEquals(1, backup.invalidations)
     }
+    @Test fun retryInvalidatesPartiallyDiscoveredTitleBeforeSlowProvidersFinish() = runTest {
+        val fast = Adapter("fast"); val slow = Adapter("slow", 10_000)
+        val resolver = resolver(StandardTestDispatcher(testScheduler), fast, slow)
+        val task = launch { resolver.discoverAvailable(anime) {} }
+        runCurrent()
+        assertEquals(1, fast.extractions)
+        val show = ProviderTitle("slug", "Title", "", 2026, 100, "fast")
+        task.cancelAndJoin()
+        resolver.invalidate(anime.id)
+        resolver.streams(show, Episode(1, "ep1", "One"))
+        assertEquals(2, fast.extractions)
+    }
+
 }
