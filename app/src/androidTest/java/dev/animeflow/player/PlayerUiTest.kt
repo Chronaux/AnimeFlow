@@ -161,7 +161,9 @@ class PlayerUiTest {
         }
         assumeTrue("Live API/CDN unavailable from this runner; deterministic controls tests still run",stream!=null)
         val candidate = requireNotNull(stream)
-        val store = WatchStore(InstrumentationRegistry.getInstrumentation().targetContext)
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as dev.animeflow.AnimeFlowApplication
+        val store = app.container.store
+        runBlocking { store.awaitReady() }
         store.save(anime.id,1,0)
         val ready = AtomicBoolean(false)
         val firstFrame = AtomicBoolean(false)
