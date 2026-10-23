@@ -66,24 +66,33 @@ internal fun PlayerEpisodes(
                 if (current.title.isNotBlank() && current.title != title) Text(current.title,
                     color = Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 5.dp))
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    onFavorite?.let { action -> AssistChip(onClick = action,
-                        label = { Text(if (favorite) "Сохранено" else "В избранное", fontSize = 12.sp) },
-                        leadingIcon = { Icon(if (favorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                            null, Modifier.size(18.dp)) }, border = null,
-                        colors = AssistChipDefaults.assistChipColors(containerColor = SurfaceOne, labelColor = Color.White)) }
-                    onAutoNextChange?.let { change -> AssistChip(onClick = { change(!autoNext) },
-                        label = { Text(if (autoNext) "Автопереход: вкл." else "Автопереход: выкл.", fontSize = 12.sp) },
-                        leadingIcon = { Icon(Icons.Default.SkipNext, null, Modifier.size(18.dp)) }, border = null,
-                        colors = AssistChipDefaults.assistChipColors(containerColor = SurfaceOne, labelColor = Color.White)) }
-                    if (synopsis.isNotBlank()) AssistChip(onClick = { descriptionExpanded = !descriptionExpanded },
-                        label = { Text(if (descriptionExpanded) "Скрыть описание" else "Описание", fontSize = 12.sp) },
-                        leadingIcon = { Icon(Icons.Default.Info, null, Modifier.size(18.dp)) }, border = null,
-                        colors = AssistChipDefaults.assistChipColors(containerColor = SurfaceOne, labelColor = Color.White))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    onFavorite?.let { action ->
+                        AssistChip(onClick = action, label = { Text(if (favorite) "Сохранено" else "В избранное",
+                            fontSize = 12.sp) }, leadingIcon = {
+                            Icon(if (favorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                null, Modifier.size(18.dp))
+                        }, border = null, colors = AssistChipDefaults.assistChipColors(
+                            containerColor = SurfaceOne, labelColor = Color.White))
+                    }
+                    onAutoNextChange?.let { change ->
+                        AssistChip(onClick = { change(!autoNext) },
+                            label = { Text(if (autoNext) "Автопереход: вкл." else "Автопереход: выкл.",
+                                fontSize = 12.sp) },
+                            leadingIcon = { Icon(Icons.Default.SkipNext, null, Modifier.size(18.dp)) },
+                            border = null, colors = AssistChipDefaults.assistChipColors(
+                                containerColor = SurfaceOne, labelColor = Color.White))
+                    }
+                }
+                if (synopsis.isNotBlank()) {
+                    TextButton(onClick = { descriptionExpanded = !descriptionExpanded }) {
+                        Text(if (descriptionExpanded) "Скрыть описание" else "Описание", fontSize = 12.sp)
+                        Icon(if (descriptionExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            null, Modifier.size(18.dp))
+                    }
                 }
                 if (descriptionExpanded) Text(synopsis, color = Muted, fontSize = 13.sp, lineHeight = 20.sp,
-                    modifier = Modifier.background(SurfaceOne, RoundedCornerShape(12.dp)).padding(12.dp))
+                    modifier = Modifier.fillMaxWidth().background(SurfaceOne, RoundedCornerShape(12.dp)).padding(12.dp))
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Серии" + if (episodes.isNotEmpty()) " · ${episodes.size}" else "",
                         fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -143,11 +152,18 @@ internal fun EpisodeRow(episode: Episode, active: Boolean, position: Long, onSel
                 .clickable(enabled = !active, onClickLabel = "Смотреть серию ${episode.number}") { onSelect(episode) }
                 .padding(vertical = 9.dp, horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.width(124.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)).background(SurfaceTwo)) {
+                Box(Modifier.width(112.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)).background(SurfaceTwo)) {
                     if (episode.thumbnail.isNotBlank()) AsyncImage(model = episode.thumbnail, contentDescription = null,
                         contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    else Icon(Icons.Default.PlayArrow, null, tint = if (active) Accent else Muted,
-                        modifier = Modifier.align(Alignment.Center).size(28.dp))
+                    else Text("${episode.number}", color = if (active) Accent else Muted,
+                        fontSize = 20.sp, fontWeight = FontWeight.Medium, modifier = Modifier.align(Alignment.Center))
+                    val durationMs = episode.durationSeconds?.takeIf { it > 0 }?.times(1000L)
+                        ?: episode.durationMinutes?.takeIf { it > 0 }?.times(60_000L)
+                    if (!completed && position > 0 && durationMs != null) {
+                        LinearProgressIndicator(progress = { (position.toFloat() / durationMs).coerceIn(0f, 1f) },
+                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp),
+                            color = Accent, trackColor = SurfaceTwo)
+                    }
                     Text(episode.durationSeconds?.takeIf { it > 0 }?.let { playbackTime(it * 1000L) }
                         ?: episode.durationMinutes?.takeIf { it > 0 }?.let { "$it:00" }
                         ?: "#${episode.number}",
