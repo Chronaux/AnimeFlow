@@ -124,7 +124,7 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
                 Spacer(Modifier.weight(1f))
                 val count = listOfNotNull(genre, year, status).size
                 FilterChip(selected = count > 0, onClick = { filterSheet = true },
-                    label = { Text(if (count > 0) "Фильтры ($"+"count)" else "Фильтры", fontSize = 13.sp) },
+                    label = { Text(if (count > 0) "Фильтры (\$count)" else "Фильтры", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Tune, null, Modifier.size(18.dp)) },
                     shape = RoundedCornerShape(10.dp))
             }
@@ -241,18 +241,33 @@ internal fun ContinueWatchingStrip(store: WatchStore, onOpen: (Anime) -> Unit) {
         .filter { store.episode(it.id) > 0 }.take(6) }
     if (recent.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        Text("Продолжить просмотр", fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
+        Text("Продолжить просмотр", fontWeight = FontWeight.SemiBold, fontSize = 17.sp,
             modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        if (recent.size == 1) {
+            val anime = recent.first()
+            val episode = store.episode(anime.id)
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SurfaceOne)
+                .clickable(onClickLabel = "Продолжить ${anime.title}") { onOpen(anime) }.padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                AnimeWideArtwork(anime, Modifier.width(138.dp).aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(8.dp)))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(anime.title, fontWeight = FontWeight.Medium, fontSize = 13.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("Серия ${episode} · ${playbackPositionLabel(store.position(anime.id, episode))}",
+                        color = Muted, fontSize = 11.sp, maxLines = 1)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.PlayArrow, null, tint = Accent, modifier = Modifier.size(20.dp))
+                        Text("Продолжить", color = Accent, fontSize = 12.sp)
+                    }
+                }
+            }
+        } else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             recent.forEach { anime ->
                 Column(Modifier.width(174.dp).clickable(onClickLabel = "Продолжить ${anime.title}") { onOpen(anime) }) {
-                    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(10.dp)).background(SurfaceOne)) {
-                        AnimeWideArtwork(anime, Modifier.fillMaxSize())
-                        Box(Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = .5f), CircleShape)
-                            .padding(7.dp)) { Icon(Icons.Default.PlayArrow, null, tint = Color.White) }
-                    }
+                    AnimeWideArtwork(anime, Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(10.dp)))
                     Text(anime.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 4.dp))
                     Text("Серия ${store.episode(anime.id)}", color = Muted, fontSize = 11.sp)
@@ -260,6 +275,11 @@ internal fun ContinueWatchingStrip(store: WatchStore, onOpen: (Anime) -> Unit) {
             }
         }
     }
+}
+
+internal fun playbackPositionLabel(positionMs: Long): String {
+    val seconds = positionMs.coerceAtLeast(0) / 1000
+    return "%02d:%02d".format(seconds / 60, seconds % 60)
 }
 
 @Composable
