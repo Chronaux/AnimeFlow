@@ -15,6 +15,13 @@ class AniListRepositoryTest {
     }
 
     @Test
+    fun catalogRequestsExtraLargeAndFallbackCoverImages() {
+        val payload = buildAniListDiscoverPayload("", popular = false)
+        val query = payload.getString("query")
+        assertTrue(query.contains("coverImage { extraLarge large }"))
+    }
+
+    @Test
     fun popularQueryDoesNotDeclareUnusedSearchVariable() {
         val payload = buildAniListDiscoverPayload(" ", popular = true)
         val query = payload.getString("query")

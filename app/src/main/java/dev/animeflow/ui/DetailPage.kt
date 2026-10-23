@@ -66,10 +66,8 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
     val play: (Episode) -> Unit = { ep -> focus.clearFocus(); selected?.let { onPlay(details, it, ep) } }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(SurfaceOne)) {
-                AsyncImage(model = anime.banner.ifBlank { anime.cover }, contentDescription = null,
-                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .3f), Color.Transparent, PageBg.copy(alpha = .45f)))))
+            Box(Modifier.fillMaxWidth().aspectRatio(1.9f).background(SurfaceOne)) {
+                AnimeWideArtwork(details, Modifier.fillMaxSize())
                 IconButton(onClick = onBack, modifier = Modifier.align(Alignment.TopStart).padding(4.dp)
                     .background(Color.Black.copy(alpha = .4f), CircleShape)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = Color.White)
@@ -79,8 +77,8 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
         item {
             Column(Modifier.padding(16.dp)) {
                 Text(details.title, fontSize = 22.sp, fontWeight = FontWeight.Bold, lineHeight = 28.sp)
-                if (anime.romajiTitle.isNotBlank() && anime.romajiTitle != anime.title)
-                    Text(anime.romajiTitle, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (details.romajiTitle.isNotBlank() && details.romajiTitle != details.title)
+                    Text(details.romajiTitle, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val facts = listOfNotNull(details.year?.toString(), details.rating?.let { "★ ${"%.1f".format(it / 10.0)}" }, details.episodes?.let { "$it сер." }, details.durationMinutes?.let { "$it мин." })
                 Text(facts.joinToString(" · "), color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
                 val moreFacts = listOfNotNull(statusLabel(details.status), details.studios.firstOrNull(),
@@ -141,7 +139,7 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
             RetrySection(episodeError ?: "Серии не найдены") { model.retry() }
         }
         if (episodes.isNotEmpty()) {
-            item { Text("Доступные серии · ${episodes.size}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+            item { Text("Доступно для просмотра · ${episodes.size}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp)) }
             if (episodes.size > 10) item {
                 OutlinedTextField(episodeQuery, onValueChange = { episodeQuery = it },

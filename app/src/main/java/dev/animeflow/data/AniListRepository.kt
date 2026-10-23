@@ -12,7 +12,7 @@ import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
 private val ANILIST_CARD_FIELDS = """
-    id idMal title { english romaji } coverImage { large } bannerImage
+    id idMal title { english romaji } coverImage { extraLarge large } bannerImage
     seasonYear averageScore episodes genres
 """.trimIndent()
 
@@ -199,7 +199,8 @@ class AniListRepository(
         return Anime(
             id = getInt("id"), malId = optInt("idMal").takeIf { it > 0 }, title = english.ifBlank { romaji }, englishTitle = english,
             romajiTitle = romaji, synopsis = optString("description").takeUnless { it == "null" }.orEmpty().replace(Regex("<[^>]+>"), "").replace("&quot;", "\"").replace("&#039;", "'"),
-            cover = images.optString("large").takeIf { it.startsWith("https://") } ?: images.optString("extraLarge"),
+            cover = images.optString("extraLarge").takeIf { it.startsWith("https://") }
+                ?: images.optString("large").takeIf { it.startsWith("https://") }.orEmpty(),
             banner = optString("bannerImage").takeIf { it.startsWith("https://") }.orEmpty(),
             year = optInt("seasonYear").takeIf { it > 1900 },
             rating = optInt("averageScore").takeIf { it > 0 },

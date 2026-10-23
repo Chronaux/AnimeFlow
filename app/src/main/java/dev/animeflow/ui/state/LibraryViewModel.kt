@@ -31,6 +31,10 @@ class LibraryViewModel(private val saved: SavedStateHandle, private val repo: An
         mutableState.update { it.copy(tab = tab) }
         deactivate(); activate()
     }
+    fun removeHistory(id: Int) = store.removeFromHistory(id)
+    fun removeFavorite(id: Int) { if (store.isFavorite(id)) store.toggleFavorite(id) }
+    fun watchedEpisode(id: Int) = store.episode(id)
+    fun position(id: Int, episode: Int) = store.position(id, episode)
     fun retry() { load(if (state.value.tab == "Избранное") store.favorites().sorted() else store.recentIds()) }
     private fun load(ids: List<Int>) {
         refresh?.cancel()
