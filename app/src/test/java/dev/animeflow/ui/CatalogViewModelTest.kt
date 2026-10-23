@@ -19,11 +19,12 @@ class CatalogViewModelTest {
         ]}}}
     """)
     @Test fun changingQueryCancelsOldResultAndPersistsFilters() = runTest {
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
         val models = ViewModelStore()
         try {
             val saved = SavedStateHandle()
-            val repo = AniListRepository(request = { payload ->
+            val repo = AniListRepository(ioDispatcher = dispatcher, request = { payload ->
                 val query = payload.optJSONObject("variables")?.optString("search").orEmpty()
                 if (query == "old") { delay(5000); response(1) } else response(2)
             })
@@ -40,11 +41,12 @@ class CatalogViewModelTest {
         } finally { models.clear(); Dispatchers.resetMain() }
     }
     @Test fun failedNextPageRetriesSamePageAndDoesNotDuplicateItems() = runTest {
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
         val models = ViewModelStore()
         try {
             var attempts = 0
-            val repo = AniListRepository(request = { payload ->
+            val repo = AniListRepository(ioDispatcher = dispatcher, request = { payload ->
                 if (payload.getString("query").contains("Page(page: 2,")) {
                     attempts++
                     if (attempts == 1) error("temporary failure")
@@ -54,6 +56,8 @@ class CatalogViewModelTest {
             val vm = CatalogViewModel(SavedStateHandle(), repo, false, LoadingMetrics({ testScheduler.currentTime }, { _, _ -> }))
             models.put("catalog", vm)
             advanceUntilIdle()
+            assertFalse("Initial load must finish on the controlled scheduler", vm.state.value.pending)
+            assertEquals(listOf(1), vm.state.value.anime.map { it.id })
             vm.loadMore(); advanceUntilIdle()
             assertTrue(vm.state.value.moreError)
             assertEquals(1, vm.state.value.page)

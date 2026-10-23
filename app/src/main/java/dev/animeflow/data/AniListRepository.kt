@@ -2,6 +2,7 @@ package dev.animeflow.data
 
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -74,6 +75,7 @@ internal fun buildAniListDiscoverPayload(search: String, popular: Boolean, page:
 
 class AniListRepository(
     private val cacheDir: File? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val request: suspend (JSONObject) -> JSONObject = {
         Http.jsonPost("https://graphql.anilist.co", it)
     }
@@ -102,7 +104,7 @@ class AniListRepository(
         genre: String? = null, year: Int? = null, status: String? = null): List<Anime> {
         discoverCache[key(search, popular, 1, genre, year, status)]?.let { return it.items }
         if (search.isNotBlank() || genre != null || year != null || status != null) return emptyList()
-        return withContext(Dispatchers.IO) {
+        return withContext(ioDispatcher) {
             runCatching {
                 val file = diskFile(popular) ?: return@withContext emptyList()
                 if (!file.exists() || System.currentTimeMillis() - file.lastModified() > 7 * 24 * 60 * 60_000L)
@@ -129,7 +131,7 @@ class AniListRepository(
         if (discoverCache.size >= 48) discoverCache.clear()
         discoverCache[key] = Cache(System.currentTimeMillis() + 90_000, items)
         morePages[key] = pageData.optJSONObject("pageInfo")?.optBoolean("hasNextPage") ?: (items.size == 24)
-        if (page == 1 && search.isBlank() && genre == null && year == null && status == null) withContext(Dispatchers.IO) {
+        if (page == 1 && search.isBlank() && genre == null && year == null && status == null) withContext(ioDispatcher) {
             runCatching {
                 diskFile(popular)?.let { file ->
                     file.parentFile?.mkdirs()

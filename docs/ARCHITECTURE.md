@@ -6,7 +6,7 @@ Application → AppContainer → репозитории, WatchStore, SourceDisco
 Activity → ViewModelStore → AppViewModel, CatalogViewModel (отдельно главная/поиск), LibraryViewModel, DetailViewModel.
 Compose наблюдает StateFlow через collectAsStateWithLifecycle; фокус, прокрутка, раскрытие описания и панели остаются состоянием UI.
 
-ViewModel создаются штатной фабрикой с CreationExtras/createSavedStateHandle. Отмена старого поиска/пагинации сохраняется; отменённая операция не перезаписывает новое состояние. Неудачная страница считается незагруженной до успешного ответа.
+ViewModel создаются штатной фабрикой с CreationExtras/createSavedStateHandle. Отмена старого поиска/пагинации сохраняется; отменённая операция не перезаписывает новое состояние. Неудачная страница считается незагруженной до успешного ответа. IO dispatcher AniListRepository передаётся зависимостью (по умолчанию Dispatchers.IO): unit-тесты ViewModel используют один TestCoroutineScheduler для main и файлового кеша, без гонки с настоящим IO-потоком.
 
 Навигация хранит ограниченный JSON snapshot с версией схемы в SavedStateHandle. Сохраняются вкладка возврата, AniList metadata без описания, идентификаторы провайдера и серии. Потоки, Referer, cookies и токены не сериализуются. После системного восстановления задачи player заново извлекает поток и читает позицию из Room. Force-stop и удаление задачи пользователем не приравниваются к системному восстановлению saved state.
 
