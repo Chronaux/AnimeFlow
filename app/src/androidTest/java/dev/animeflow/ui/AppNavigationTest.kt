@@ -38,7 +38,7 @@ class AppNavigationTest {
         compose.onNodeWithText("Библиотека").performClick()
         compose.onNodeWithText("Избранное").assertIsDisplayed()
         compose.onNodeWithText("История").performClick()
-        compose.onNodeWithText("Здесь появятся просмотренные тайтлы.").assertExists()
+        compose.onNodeWithText("История пока пуста").assertExists()
         screenshot("app-library")
         compose.onNodeWithText("Главная").performClick()
         compose.onNodeWithText("AnimeFlow").assertExists()
@@ -54,7 +54,7 @@ class AppNavigationTest {
         compose.onNodeWithText("Библиотека").performClick()
         compose.onNodeWithText("История").performClick()
         compose.activityRule.scenario.recreate()
-        compose.onNodeWithText("Здесь появятся просмотренные тайтлы.").assertExists()
+        compose.onNodeWithText("История пока пуста").assertExists()
     }
 
 }
