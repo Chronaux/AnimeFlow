@@ -1,77 +1,196 @@
 package dev.animeflow.data
 
 import android.content.Context
-import org.json.JSONArray
-import org.json.JSONObject
+import androidx.datastore.preferences.core.*
+import androidx.datastore.preferences.preferencesDataStoreFile
+import androidx.room.Room
+import androidx.room.withTransaction
+import dev.animeflow.data.local.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.*
 
-class WatchStore(context: Context) {
-    private val prefs = context.getSharedPreferences("animeflow_preferences", Context.MODE_PRIVATE)
+/** Immutable, observable local data. UI reads never open the database. */
+data class WatchSnapshot(
+    val anime: Map<Int, Anime> = emptyMap(),
+    val library: Map<Int, LibraryEntity> = emptyMap(),
+    val progress: Map<Pair<Int, Int>, ProgressEntity> = emptyMap()
+)
 
-    fun isFavorite(id: Int): Boolean = prefs.getBoolean("fav_$id", false)
+private data class PlayerSettings(
+    val speed: Float = 1f, val subtitles: String = "en", val audio: String = "ja",
+    val quality: Int = 0, val subtitleSize: Int = 100, val autoNext: Boolean = true
+) {
+    fun write(prefs: MutablePreferences) {
+        prefs[floatPreferencesKey("speed")] = speed
+        prefs[stringPreferencesKey("subtitles")] = subtitles
+        prefs[stringPreferencesKey("audio")] = audio
+        prefs[intPreferencesKey("quality")] = quality
+        prefs[intPreferencesKey("subtitle_size")] = subtitleSize
+        prefs[booleanPreferencesKey("auto_next")] = autoNext
+    }
+    companion object {
+        fun read(prefs: Preferences) = PlayerSettings(
+            (prefs[floatPreferencesKey("speed")] ?: 1f).let { if (it.isFinite()) it.coerceIn(.5f, 2f) else 1f },
+            prefs[stringPreferencesKey("subtitles")] ?: "en", prefs[stringPreferencesKey("audio")] ?: "ja",
+            (prefs[intPreferencesKey("quality")] ?: 0).coerceAtLeast(0),
+            (prefs[intPreferencesKey("subtitle_size")] ?: 100).coerceIn(75, 150),
+            prefs[booleanPreferencesKey("auto_next")] ?: true)
+        fun legacy(values: Map<String, *>) = PlayerSettings(
+            (values["player_speed"] as? Number)?.toFloat()?.let { if (it.isFinite()) it.coerceIn(.5f, 2f) else 1f } ?: 1f,
+            values["player_subtitles"] as? String ?: "en", values["player_audio"] as? String ?: "ja",
+            ((values["player_quality_height"] as? Number)?.toInt() ?: 0).coerceAtLeast(0),
+            ((values["player_subtitle_size"] as? Number)?.toInt() ?: 100).coerceIn(75, 150),
+            values["player_autonext"] as? Boolean ?: true)
+    }
+}
+
+/**
+ * Compatibility facade for the player while storage is migrated independently.
+ * Bootstrap and writes run on IO; FIFO writes cannot let an old position overwrite a new one.
+ * The old preferences are retained as a recovery copy and never read after migration.
+ */
+class WatchStore(
+    context: Context,
+    name: String = "animeflow",
+    legacyName: String = "animeflow_preferences"
+) {
+    private val app = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val database = Room.databaseBuilder(app, LibraryDatabase::class.java, "$name.db").build()
+    private val dao = database.library()
+    private val settings = PreferenceDataStoreFactory.create(scope = scope) {
+        app.preferencesDataStoreFile("$name-settings")
+    }
+    private val legacy = app.getSharedPreferences(legacyName, Context.MODE_PRIVATE)
+    private val commands = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+    private val retries = Channel<Unit>(Channel.CONFLATED)
+    private val mutableSnapshot = MutableStateFlow(WatchSnapshot())
+    val snapshot = mutableSnapshot.asStateFlow()
+    private val mutableReady = MutableStateFlow(false)
+    val ready = mutableReady.asStateFlow()
+    private val mutableError = MutableStateFlow<String?>(null)
+    val storageError = mutableError.asStateFlow()
+    @Volatile private var playerSettings = PlayerSettings()
+
+    init {
+        scope.launch {
+            persistWithRetry { initialize() }
+            mutableReady.value = true
+            for (command in commands) persistWithRetry(command)
+        }
+    }
+
+    private suspend fun persistWithRetry(command: suspend () -> Unit) {
+        while (true) {
+            try { command(); mutableError.value = null; return }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) {
+                mutableError.value = "Не удалось прочитать или сохранить локальные данные. Освободите место и повторите."
+                retries.receive()
+            }
+        }
+    }
+
+    private suspend fun initialize() {
+        val values = legacy.all
+        database.withTransaction {
+            if (dao.meta("legacy_import") == null) {
+                val imported = LegacyImport.read(values)
+                imported.anime.forEach { dao.putAnime(it) }
+                imported.library.forEach { dao.putLibrary(it) }
+                imported.progress.forEach { dao.putProgress(it) }
+                dao.putMeta(StoreMeta("legacy_import", "1"))
+            }
+        }
+        settings.edit { prefs ->
+            if (prefs[booleanPreferencesKey("legacy_import")] != true) {
+                PlayerSettings.legacy(values).write(prefs)
+                prefs[booleanPreferencesKey("legacy_import")] = true
+            }
+        }
+        playerSettings = PlayerSettings.read(settings.data.first())
+        mutableSnapshot.value = WatchSnapshot(
+            dao.anime().mapNotNull { row -> AnimeJson.decode(row.payload)?.let { row.id to it } }.toMap(),
+            dao.library().associateBy { it.animeId }, dao.progress().associateBy { it.animeId to it.episode })
+    }
+
+    suspend fun awaitReady() { ready.first { it } }
+    /** Barrier used by persistence/reopen tests, not a main-thread blocking operation. */
+    suspend fun flush() {
+        awaitReady()
+        val done = CompletableDeferred<Unit>()
+        commands.send { done.complete(Unit); Unit }
+        done.await()
+    }
+    fun retryStorage() { retries.trySend(Unit) }
+    suspend fun shutdown() {
+        flush()
+        scope.coroutineContext[Job]?.cancelAndJoin()
+        database.close()
+    }
+
+    private fun enqueue(command: suspend () -> Unit) {
+        check(mutableReady.value) { "WatchStore must finish initialization before use" }
+        check(commands.trySend(command).isSuccess)
+    }
+    private fun library(id: Int) = snapshot.value.library[id] ?: LibraryEntity(id)
+    private fun putLibrary(row: LibraryEntity) {
+        mutableSnapshot.update { it.copy(library = it.library + (row.animeId to row)) }
+    }
+    fun isFavorite(id: Int) = snapshot.value.library[id]?.favorite == true
+    fun favorites() = snapshot.value.library.values.filter { it.favorite }.mapTo(HashSet()) { it.animeId }
     fun toggleFavorite(id: Int): Boolean {
-        val newValue = !isFavorite(id)
-        prefs.edit().putBoolean("fav_$id", newValue).apply()
-        return newValue
+        val row = library(id).copy(favorite = !isFavorite(id))
+        putLibrary(row); enqueue { dao.putLibrary(row) }; return row.favorite
     }
-    fun favorites(): Set<Int> = prefs.all.keys.filter { it.startsWith("fav_") && prefs.getBoolean(it, false) }
-        .mapNotNull { it.removePrefix("fav_").toIntOrNull() }.toSet()
-
-    fun position(animeId: Int, episode: Int): Long = prefs.getLong("position_${animeId}_$episode", 0L)
-    fun episode(animeId: Int): Int = prefs.getInt("episode_$animeId", 0)
-    fun isCompleted(animeId: Int, episode: Int): Boolean =
-        prefs.getBoolean("completed_${animeId}_$episode", false)
-    fun markCompleted(animeId: Int, episode: Int) {
-        prefs.edit().putInt("episode_$animeId", episode)
-            .putLong("position_${animeId}_$episode", 0L)
-            .putBoolean("completed_${animeId}_$episode", true).apply()
+    fun position(animeId: Int, episode: Int) = snapshot.value.progress[animeId to episode]?.positionMs ?: 0L
+    fun episode(animeId: Int) = snapshot.value.library[animeId]?.lastEpisode ?: 0
+    fun isCompleted(animeId: Int, episode: Int) = snapshot.value.progress[animeId to episode]?.completed == true
+    private fun writeProgress(animeId: Int, episode: Int, position: Long, completed: Boolean) {
+        val row = ProgressEntity(animeId, episode, position.coerceAtLeast(0), completed)
+        val title = library(animeId).copy(lastEpisode = episode)
+        mutableSnapshot.update { it.copy(progress = it.progress + ((animeId to episode) to row),
+            library = it.library + (animeId to title)) }
+        enqueue { database.withTransaction { dao.putProgress(row); dao.putLibrary(title) } }
     }
-    fun playbackSpeed(): Float = prefs.getFloat("player_speed", 1f).coerceIn(.5f, 2f)
-    fun setPlaybackSpeed(speed: Float) { prefs.edit().putFloat("player_speed", speed.coerceIn(.5f, 2f)).apply() }
-    fun subtitleLanguage(): String = prefs.getString("player_subtitles", "en") ?: "en"
-    fun setSubtitleLanguage(language: String) { prefs.edit().putString("player_subtitles", language).apply() }
-    fun audioLanguage(): String = prefs.getString("player_audio", "ja") ?: "ja"
-    fun setAudioLanguage(language: String) { prefs.edit().putString("player_audio", language).apply() }
-    fun qualityHeight(): Int = prefs.getInt("player_quality_height", 0).coerceAtLeast(0)
-    fun setQualityHeight(height: Int) { prefs.edit().putInt("player_quality_height", height.coerceAtLeast(0)).apply() }
-    fun subtitleSize(): Int = prefs.getInt("player_subtitle_size", 100).coerceIn(75, 150)
-    fun setSubtitleSize(size: Int) { prefs.edit().putInt("player_subtitle_size", size.coerceIn(75, 150)).apply() }
-    fun autoNext(): Boolean = prefs.getBoolean("player_autonext", true)
-    fun setAutoNext(enabled: Boolean) { prefs.edit().putBoolean("player_autonext", enabled).apply() }
-    fun save(animeId: Int, episode: Int, positionMs: Long) {
-        prefs.edit().putInt("episode_$animeId", episode)
-            .putLong("position_${animeId}_$episode", positionMs.coerceAtLeast(0L))
-            .apply()
-    }
-
+    fun save(animeId: Int, episode: Int, positionMs: Long) =
+        writeProgress(animeId, episode, positionMs, isCompleted(animeId, episode))
+    fun markCompleted(animeId: Int, episode: Int) = writeProgress(animeId, episode, 0, true)
+    fun cachedAnime(id: Int) = snapshot.value.anime[id]
     fun cacheAnime(anime: Anime) {
-        val row = JSONObject().put("id", anime.id).put("title", anime.title).put("english", anime.englishTitle)
-            .put("romaji", anime.romajiTitle).put("cover", anime.cover).put("banner", anime.banner)
-            .put("year", anime.year).put("rating", anime.rating).put("episodes", anime.episodes)
-            .put("genres", JSONArray(anime.genres)).put("mal", anime.malId)
-            .put("status", anime.status).put("format", anime.format)
-            .put("duration", anime.durationMinutes).put("studios", JSONArray(anime.studios))
-        prefs.edit().putString("meta_${anime.id}", row.toString()).apply()
+        // A catalog card must not erase an already loaded description or detailed metadata.
+        val old = cachedAnime(anime.id)
+        val merged = if (old == null) anime else anime.copy(
+            synopsis = anime.synopsis.ifBlank { old.synopsis }, status = anime.status.ifBlank { old.status },
+            format = anime.format.ifBlank { old.format }, durationMinutes = anime.durationMinutes ?: old.durationMinutes,
+            studios = anime.studios.ifEmpty { old.studios })
+        if (merged == old) return
+        mutableSnapshot.update { it.copy(anime = it.anime + (anime.id to merged)) }
+        enqueue { dao.putAnime(AnimeEntity(anime.id, AnimeJson.encode(merged))) }
     }
-
-    fun cachedAnime(id: Int): Anime? = runCatching {
-        val row = JSONObject(prefs.getString("meta_$id", null) ?: return null)
-        val genres = row.optJSONArray("genres") ?: JSONArray()
-        Anime(id, row.getString("title"), row.optString("english"), row.optString("romaji"), "",
-            row.optString("cover"), row.optString("banner"), row.optInt("year").takeIf { it > 0 },
-            row.optInt("rating").takeIf { it > 0 }, row.optInt("episodes").takeIf { it > 0 },
-            (0 until genres.length()).map { genres.getString(it) }, row.optInt("mal").takeIf { it > 0 },
-            row.optString("status"), row.optString("format"), row.optInt("duration").takeIf { it > 0 },
-            (row.optJSONArray("studios") ?: JSONArray()).let { a -> (0 until a.length()).map { a.optString(it) } })
-    }.getOrNull()
-
-    fun recentIds(): List<Int> = runCatching {
-        val rows = JSONArray(prefs.getString("recent_titles", "[]"))
-        (0 until rows.length()).mapNotNull { rows.optInt(it).takeIf { id -> id > 0 } }
-    }.getOrDefault(emptyList())
-
+    fun recentIds() = snapshot.value.library.values.filter { it.watchedAt > 0 }
+        .sortedByDescending { it.watchedAt }.map { it.animeId }
     fun recordWatch(anime: Anime) {
         cacheAnime(anime)
-        val ids = (listOf(anime.id) + recentIds()).distinct().take(40)
-        prefs.edit().putString("recent_titles", JSONArray(ids).toString()).apply()
+        val row = library(anime.id).copy(watchedAt = System.currentTimeMillis())
+        putLibrary(row); enqueue { dao.putLibrary(row) }
     }
+    private fun updateSettings(transform: (PlayerSettings) -> PlayerSettings) {
+        val next = transform(playerSettings)
+        playerSettings = next
+        enqueue { settings.edit { next.write(it) } }
+    }
+    fun playbackSpeed() = playerSettings.speed
+    fun setPlaybackSpeed(speed: Float) = updateSettings { it.copy(speed = if (speed.isFinite()) speed.coerceIn(.5f, 2f) else 1f) }
+    fun subtitleLanguage() = playerSettings.subtitles
+    fun setSubtitleLanguage(language: String) = updateSettings { it.copy(subtitles = language) }
+    fun audioLanguage() = playerSettings.audio
+    fun setAudioLanguage(language: String) = updateSettings { it.copy(audio = language) }
+    fun qualityHeight() = playerSettings.quality
+    fun setQualityHeight(height: Int) = updateSettings { it.copy(quality = height.coerceAtLeast(0)) }
+    fun subtitleSize() = playerSettings.subtitleSize
+    fun setSubtitleSize(size: Int) = updateSettings { it.copy(subtitleSize = size.coerceIn(75, 150)) }
+    fun autoNext() = playerSettings.autoNext
+    fun setAutoNext(enabled: Boolean) = updateSettings { it.copy(autoNext = enabled) }
 }

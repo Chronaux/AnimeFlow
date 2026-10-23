@@ -67,8 +67,10 @@ fun PlayerPage(
     source: KaaSource,
     store: WatchStore,
     onBack: () -> Unit,
-    onEpisodeChange: (Episode) -> Unit
+    onEpisodeChange: (Episode) -> Unit,
+    metrics: dev.animeflow.diagnostics.LoadingMetrics? = null
 ) {
+    val firstFrameTiming = remember(anime.id, episode.number) { metrics?.start("play_to_first_frame") }
     var stream by remember(show.provider, show.slug, episode.slug) { mutableStateOf<StreamInfo?>(null) }
     var servers by remember(show.provider, show.slug, episode.slug) {
         mutableStateOf<List<StreamInfo>>(emptyList())
@@ -233,6 +235,7 @@ fun PlayerPage(
                 onStreamFailed = { failed, reason -> handlePlaybackFailure(failed, reason) },
                 fullscreen = fullscreen, onToggleFullscreen = { fullscreen = !fullscreen },
                 title = anime.title, onBack = onBack, onReady = { playbackReady = true },
+                onFirstFrame = { firstFrameTiming?.invoke() },
                  onEnded = { playbackEnded = true },
                  autoNextRemaining = nextCountdown.takeIf { playbackEnded && autoNext && !cancelNext && followingEpisode != null },
                  onCancelAutoNext = { cancelNext = true },

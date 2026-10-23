@@ -27,6 +27,9 @@ class AppNavigationTest {
     }
 
     @Test fun searchBackAndLibraryTabsWorkInTheRealApp() {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            compose.onAllNodesWithText("Поиск").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithText("Поиск").performClick()
         compose.onNodeWithText("Поиск аниме").assertExists()
         screenshot("app-search")
@@ -40,4 +43,18 @@ class AppNavigationTest {
         compose.onNodeWithText("Главная").performClick()
         compose.onNodeWithText("AnimeFlow").assertExists()
     }
+    @Test fun searchQueryAndLibraryTabSurviveActivityRecreation() {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            compose.onAllNodesWithText("Поиск").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Поиск").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("Frieren")
+        compose.activityRule.scenario.recreate()
+        compose.onNode(hasSetTextAction()).assertTextContains("Frieren")
+        compose.onNodeWithText("Библиотека").performClick()
+        compose.onNodeWithText("История").performClick()
+        compose.activityRule.scenario.recreate()
+        compose.onNodeWithText("Здесь появятся просмотренные тайтлы.").assertExists()
+    }
+
 }
