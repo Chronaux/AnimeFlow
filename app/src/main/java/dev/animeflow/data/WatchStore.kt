@@ -171,6 +171,12 @@ class WatchStore(
     }
     fun recentIds() = snapshot.value.library.values.filter { it.watchedAt > 0 }
         .sortedByDescending { it.watchedAt }.map { it.animeId }
+    /** Hide from history without removing favorites or watch progress. */
+    fun removeFromHistory(animeId: Int) {
+        val row = library(animeId).copy(watchedAt = 0L)
+        putLibrary(row)
+        enqueue { dao.putLibrary(row) }
+    }
     fun recordWatch(anime: Anime) {
         cacheAnime(anime)
         val row = library(anime.id).copy(watchedAt = System.currentTimeMillis())
