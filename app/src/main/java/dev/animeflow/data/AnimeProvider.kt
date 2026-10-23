@@ -1,0 +1,46 @@
+package dev.animeflow.data
+
+/** Provider IDs and slugs are stable metadata; session URLs are not. */
+interface AnimeProvider {
+    val id: String
+    suspend fun search(anime: Anime, onResults: suspend (List<ProviderTitle>) -> Unit = {}): List<ProviderTitle>
+    suspend fun episodes(show: ProviderTitle): List<Episode>
+    suspend fun previewEpisode(show: ProviderTitle): Episode? = episodes(show).let { list ->
+        list.firstOrNull { it.number == 1 } ?: list.firstOrNull()
+    }
+    suspend fun streams(show: ProviderTitle, episode: Episode,
+        onCandidates: suspend (List<StreamInfo>) -> Unit = {}): List<StreamInfo>
+    fun invalidate(animeId: Int) {}
+    fun invalidateTitle(title: ProviderTitle) {}
+}
+
+internal fun networkProviders(): List<AnimeProvider> {
+    val anivexa = AnivexaSource()
+    val anipm = AniPmSource()
+    val dunya = AnimeDunyaSource()
+    return listOf(KaaSource(), object : AnimeProvider {
+        override val id = "anipm"
+        override suspend fun search(anime: Anime, onResults: suspend (List<ProviderTitle>) -> Unit) =
+            listOfNotNull(anipm.show(anime)).also { onResults(it) }
+        override suspend fun episodes(show: ProviderTitle) = anipm.episodes(show)
+        override suspend fun streams(show: ProviderTitle, episode: Episode, onCandidates: suspend (List<StreamInfo>) -> Unit) =
+            anipm.streams(show, episode, onCandidates)
+        override fun invalidate(animeId: Int) = anipm.invalidate(animeId)
+    }, object : AnimeProvider {
+        override val id = "dunya"
+        override suspend fun search(anime: Anime, onResults: suspend (List<ProviderTitle>) -> Unit) =
+            listOfNotNull(dunya.show(anime)).also { onResults(it) }
+        override suspend fun episodes(show: ProviderTitle) = dunya.episodes(show)
+        override suspend fun streams(show: ProviderTitle, episode: Episode, onCandidates: suspend (List<StreamInfo>) -> Unit) =
+            dunya.streams(show, episode).also { onCandidates(it) }
+        override fun invalidate(animeId: Int) = dunya.invalidate()
+    }) + anivexa.providerIds.map { provider -> object : AnimeProvider {
+        override val id = "anivexa:$provider"
+        override suspend fun search(anime: Anime, onResults: suspend (List<ProviderTitle>) -> Unit) =
+            listOfNotNull(anivexa.find(anime, provider)).also { onResults(it) }
+        override suspend fun episodes(show: ProviderTitle) = anivexa.episodes(show)
+        override suspend fun streams(show: ProviderTitle, episode: Episode, onCandidates: suspend (List<StreamInfo>) -> Unit) =
+            anivexa.streams(show, episode).also { onCandidates(it) }
+        override fun invalidate(animeId: Int) = anivexa.invalidate(animeId)
+    } }
+}

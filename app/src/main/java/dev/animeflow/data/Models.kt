@@ -19,7 +19,7 @@ data class Anime(
     val studios: List<String> = emptyList()
 )
 
-data class KaaShow(val slug: String, val title: String, val originalTitle: String, val year: Int?, val score: Int, val provider: String = "kaa", val latencyMs: Long? = null, val hasEnglishSubs: Boolean = false)
+data class ProviderTitle(val slug: String, val title: String, val originalTitle: String, val year: Int?, val score: Int, val provider: String = "kaa", val latencyMs: Long? = null, val hasEnglishSubs: Boolean = false)
 
 data class Episode(val number: Int, val slug: String, val title: String, val durationMinutes: Int? = null, val thumbnail: String = "", val durationSeconds: Int? = null)
 
@@ -28,7 +28,13 @@ data class SubtitleTrack(val language: String, val label: String, val url: Strin
 data class StreamInfo(val url: String, val referer: String, val origin: String,
     val server: String, val subtitles: List<SubtitleTrack> = emptyList(),
     val extractionNote: String = "", val latencyMs: Long? = null,
-    val format: String = "hls", val hardSub: Boolean = false)
+    val format: String = "hls", val hardSub: Boolean = false,
+    val owner: StreamOwner? = null) {
+    val key: StreamKey get() = StreamKey(url, referer, origin, format)
+}
+
+data class StreamKey(val url: String, val referer: String, val origin: String, val format: String)
+data class StreamOwner(val title: ProviderTitle, val episode: Episode)
 
 
 internal fun normalizeSubtitleLanguage(language: String, label: String): String = when {

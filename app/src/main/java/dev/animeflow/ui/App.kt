@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import dev.animeflow.data.*
 import dev.animeflow.player.PlayerPage
+import dev.animeflow.player.PlayerViewModel
 import dev.animeflow.update.UpdatePromptHost
 import kotlinx.coroutines.flow.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,13 +52,13 @@ fun AnimeFlowApp() {
         title = { Text("Не удалось сохранить данные") }, text = { Text(storageError!!) },
         confirmButton = { TextButton(onClick = { store.retryStorage() }) { Text("Повторить") } })
     val repo = container.catalog
-    val kaa = container.sources
+    val resolver = container.sources
     val manager = container.discovery
     val libraryModel: LibraryViewModel = viewModel(factory = viewModelFactory {
         initializer { LibraryViewModel(createSavedStateHandle(), repo, store) }
     })
     val detailModel: DetailViewModel = viewModel(factory = viewModelFactory {
-        initializer { DetailViewModel(createSavedStateHandle(), repo, kaa, manager, store, container.metrics) }
+        initializer { DetailViewModel(createSavedStateHandle(), repo, resolver, manager, store, container.metrics) }
     })
     val savedPages = rememberSaveableStateHolder()
     var updateCheckRequest by remember { mutableIntStateOf(0) }
@@ -112,12 +113,18 @@ fun AnimeFlowApp() {
                     onCheckUpdates = { updateCheckRequest++ }, searchMode = true,
                     onBack = { appModel.tab(Page.Home) })
             }
-            Page.Favorites -> FavoritesPage(Modifier.padding(padding), libraryModel, manager, onOpen = appModel::open)
+            Page.Favorites -> savedPages.SaveableStateProvider("library") {
+                FavoritesPage(Modifier.padding(padding), libraryModel, manager, onOpen = appModel::open)
+            }
             is Page.Detail -> savedPages.SaveableStateProvider("detail-${current.anime.id}") { DetailPage(Modifier.padding(padding), current.anime, detailModel, store,
                 onBack = goBack, onPlay = appModel::play) }
-            is Page.Player -> PlayerPage(Modifier.padding(padding), current.anime, current.show,
-                current.episode, kaa, store, onBack = goBack,
-                onEpisodeChange = appModel::next, metrics = container.metrics)
+            is Page.Player -> {
+                val playerModel: PlayerViewModel = viewModel(factory = viewModelFactory {
+                    initializer { PlayerViewModel(context.applicationContext, resolver, store, container.metrics) }
+                })
+                PlayerPage(Modifier.padding(padding), current.anime, current.show,
+                    current.episode, playerModel, store, onBack = goBack, onEpisodeChange = appModel::next)
+            }
         }
     }
     UpdatePromptHost(updateCheckRequest)

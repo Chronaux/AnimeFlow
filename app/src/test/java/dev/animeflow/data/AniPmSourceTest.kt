@@ -60,7 +60,7 @@ class AniPmSourceTest {
             }
         })
         val found = mutableListOf<StreamInfo>()
-        val task = async { adapter.streams(KaaShow("154587:settlar:6351","Frieren","",2023,100,"anipm"),Episode(1,"1","")) { found += it } }
+        val task = async { adapter.streams(ProviderTitle("154587:settlar:6351","Frieren","",2023,100,"anipm"),Episode(1,"1","")) { found += it } }
         advanceTimeBy(100); runCurrent()
         assertEquals(1,found.size)
         assertFalse(found.single().hardSub)

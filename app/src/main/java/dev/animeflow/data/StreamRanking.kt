@@ -23,7 +23,7 @@ internal object StreamRanking {
     }
 
     fun rank(streams: List<StreamInfo>): List<StreamInfo> =
-        streams.groupBy { "${it.format}|${it.url}|${it.referer}|${it.origin}" }.values.map { variants ->
+        streams.groupBy { it.key }.values.map { variants ->
             val preferred = variants.sortedWith(compareByDescending<StreamInfo>(::hasEnglish)
                 .thenBy { it.hardSub }.thenByDescending { it.latencyMs != null }
                 .thenByDescending { it.subtitles.size }).first()

@@ -8,7 +8,7 @@ import org.junit.Test
 class NavigationCodecTest {
     private val anime = Anime(7, "Title", "Title", "Title", "", "", "", 2025, 90, 12, emptyList())
     @Test fun playerSnapshotRestoresProviderEpisodeAndReturnTabWithoutMediaUrls() {
-        val state = NavigationState(Page.Player(anime, KaaShow("show", "Title", "Title", 2025, 90, "anipm"),
+        val state = NavigationState(Page.Player(anime, ProviderTitle("show", "Title", "Title", 2025, 90, "anipm"),
             Episode(3, "episode-three", "Third")), Page.Search)
         val encoded = NavigationCodec.encode(state)
         assertEquals(state, NavigationCodec.decode(encoded))

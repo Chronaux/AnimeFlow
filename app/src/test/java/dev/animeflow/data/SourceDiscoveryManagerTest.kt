@@ -15,7 +15,7 @@ class SourceDiscoveryManagerTest {
         id, "Anime $id", "Anime $id", "Anime $id", "", "", "",
         2026, 85, 12, emptyList()
     )
-    private fun show(id: Int) = KaaShow("anime-$id", "Anime $id", "", 2026, 100)
+    private fun show(id: Int) = ProviderTitle("anime-$id", "Anime $id", "", 2026, 100)
 
     @Test fun foregroundReusesBackgroundDiscoveryAndReceivesProgressiveResult() = runBlocking {
         val started = CompletableDeferred<Unit>()
@@ -81,7 +81,7 @@ class SourceDiscoveryManagerTest {
             withTimeout(4000) { finished.await() }
             delay(70)
             assertEquals(1, calls.get())
-            assertEquals(emptyList<KaaShow>(), manager.observe(2).value.shows)
+            assertEquals(emptyList<ProviderTitle>(), manager.observe(2).value.shows)
         } finally { manager.close() }
     }
 }

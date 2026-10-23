@@ -20,7 +20,7 @@ internal class AniPmSource(
     private val base = "https://ani.pm"
     private val embedBase = "https://embed.settlar.io"
     private data class Cached<T>(val until: Long, val value: T)
-    private val shows = ConcurrentHashMap<Int, Cached<KaaShow>>()
+    private val shows = ConcurrentHashMap<Int, Cached<ProviderTitle>>()
     private val bootstrapCache = ConcurrentHashMap<String, Cached<JSONObject>>()
     private val locks = Array(32) { Mutex() }
     private val bootstrapLocks = Array(32) { Mutex() }
@@ -34,7 +34,7 @@ internal class AniPmSource(
         bootstrapCache.keys.removeAll { it.startsWith("$id:") }
     }
 
-    suspend fun show(anime: Anime): KaaShow? = locks[(anime.id and Int.MAX_VALUE) % locks.size].withLock {
+    suspend fun show(anime: Anime): ProviderTitle? = locks[(anime.id and Int.MAX_VALUE) % locks.size].withLock {
         fresh(shows[anime.id])?.let { return@withLock it }
         val terms = listOf(anime.englishTitle, anime.romajiTitle, anime.title).filter { it.isNotBlank() }.distinct().take(2)
         for (term in terms) {
@@ -48,7 +48,7 @@ internal class AniPmSource(
                 val source = item.optString("source")
                 val id = item.optString("id")
                 if (source != "settlar" || !id.matches(Regex("[0-9]{1,12}"))) continue
-                val show = KaaShow("${anime.id}:$source:$id", anime.title, "", anime.year, 100, "anipm")
+                val show = ProviderTitle("${anime.id}:$source:$id", anime.title, "", anime.year, 100, "anipm")
                 val data = try { bootstrap(show, 1, anime.malId) }
                 catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { continue }
@@ -61,7 +61,7 @@ internal class AniPmSource(
         null
     }
 
-    private suspend fun bootstrap(show: KaaShow, episode: Int, malId: Int? = null): JSONObject {
+    private suspend fun bootstrap(show: ProviderTitle, episode: Int, malId: Int? = null): JSONObject {
         val parts = show.slug.split(':')
         require(parts.size == 3 && parts[0].toIntOrNull()?.let { it > 0 } == true && parts[1] == "settlar" &&
             parts[2].matches(Regex("[0-9]{1,12}")) && episode in 1..10000)
@@ -77,9 +77,9 @@ internal class AniPmSource(
         }
     }
 
-    suspend fun episodes(show: KaaShow): List<Episode> = parseEpisodes(bootstrap(show, 1))
+    suspend fun episodes(show: ProviderTitle): List<Episode> = parseEpisodes(bootstrap(show, 1))
 
-    suspend fun streams(show: KaaShow, episode: Episode,
+    suspend fun streams(show: ProviderTitle, episode: Episode,
         onCandidates: suspend (List<StreamInfo>) -> Unit = {}): List<StreamInfo> = supervisorScope {
         val data = bootstrap(show, episode.number)
         require(parseEpisodes(data).any { it.number == episode.number }) { "Ani.pm: серия недоступна" }
