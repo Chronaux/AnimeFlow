@@ -26,21 +26,21 @@ internal fun AnimeWideArtwork(anime: Anime, modifier: Modifier = Modifier) {
     Box(modifier.background(SurfaceOne), contentAlignment = Alignment.Center) {
         if (banner != null) {
             AsyncImage(
-                model = ImageRequest.Builder(context).data(banner).crossfade(true).build(),
+                model = ImageRequest.Builder(context).data(banner).build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         } else if (poster != null) {
             AsyncImage(
-                model = ImageRequest.Builder(context).data(poster).crossfade(true).build(),
+                model = ImageRequest.Builder(context).data(poster).build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().blur(24.dp)
             )
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .48f)))
             AsyncImage(
-                model = ImageRequest.Builder(context).data(poster).crossfade(true).build(),
+                model = ImageRequest.Builder(context).data(poster).build(),
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxHeight(.94f).aspectRatio(2f / 3f)
@@ -59,7 +59,7 @@ internal fun AnimePoster(anime: Anime, modifier: Modifier = Modifier) {
     val artwork = anime.cover.ifBlank { anime.banner }
     Box(modifier.aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(SurfaceOne)) {
         if (artwork.isNotBlank()) AsyncImage(
-            model = ImageRequest.Builder(context).data(artwork).crossfade(true).build(),
+            model = ImageRequest.Builder(context).data(artwork).build(),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
