@@ -1,18 +1,9 @@
 package dev.animeflow.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items as gridItems
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -25,8 +16,6 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,27 +26,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
 import coil3.compose.AsyncImage
 import dev.animeflow.data.*
-import dev.animeflow.player.PlayerPage
 import dev.animeflow.player.EpisodeRow
-import dev.animeflow.update.UpdatePromptHost
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.*
-import android.content.Context
-import android.net.ConnectivityManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.createSavedStateHandle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import dev.animeflow.AnimeFlowApplication
 import dev.animeflow.ui.state.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -82,7 +55,11 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
     val focus = LocalFocusManager.current
     DisposableEffect(anime.id, model) { model.open(anime); onDispose { model.deactivate() } }
     var descriptionExpanded by rememberSaveable(anime.id) { mutableStateOf(false) }
-    val description = remember(details.synopsis) { details.synopsis.trim() }
+    val description = remember(details.synopsis) {
+        details.synopsis.replace(
+            Regex("\\s*\\(Source:\\s*[^)]*\\)\\s*$", RegexOption.IGNORE_CASE), ""
+        ).trim()
+    }
 
     val resumeEpisode = episodes.firstOrNull { it.number == store.episode(anime.id) && store.position(anime.id, it.number) > 0 }
         ?: episodes.firstOrNull { it.number > store.episode(anime.id) } ?: episodes.firstOrNull()

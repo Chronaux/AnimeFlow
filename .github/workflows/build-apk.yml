@@ -55,6 +55,7 @@ jobs:
           path: |
             app/build/reports/tests/testDebugUnitTest/
             app/build/test-results/testDebugUnitTest/
+            app/schemas/
 
   smoke:
     needs: android

@@ -1,16 +1,12 @@
 package dev.animeflow.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
@@ -25,8 +21,6 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,27 +31,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
 import coil3.compose.AsyncImage
 import dev.animeflow.data.*
-import dev.animeflow.player.PlayerPage
-import dev.animeflow.player.EpisodeRow
-import dev.animeflow.update.UpdatePromptHost
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.*
-import android.content.Context
-import android.net.ConnectivityManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.createSavedStateHandle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import dev.animeflow.AnimeFlowApplication
 import dev.animeflow.ui.state.*
 
 @Composable
@@ -250,7 +228,7 @@ internal fun AnimeFeedCard(anime: Anime, onClick: () -> Unit, modifier: Modifier
 internal fun ContinueWatchingStrip(store: WatchStore, onOpen: (Anime) -> Unit) {
     val snapshot by store.snapshot.collectAsStateWithLifecycle()
     val recent = remember(snapshot) { store.recentIds().mapNotNull(store::cachedAnime)
-        .filter { store.episode(it.id) > 0 && !store.isCompleted(it.id, store.episode(it.id)) }.take(6) }
+        .filter { store.episode(it.id) > 0 }.take(6) }
     if (recent.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Text("Продолжить просмотр", fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
