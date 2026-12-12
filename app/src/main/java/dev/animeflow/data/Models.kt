@@ -55,3 +55,6 @@ internal fun subtitleMimeType(url: String, hint: String = ""): String {
         else -> "text/vtt"
     }
 }
+
+internal fun originalAudio(value: String): Boolean =
+    value.trim().lowercase() in setOf("", "null", "ja", "ja-jp", "jp", "jpn", "japanese", "und", "sub")

@@ -52,7 +52,7 @@ object NavigationCodec {
                     val number = row.getInt("episode")
                     val episodeSlug = row.getString("episodeSlug")
                     require(number > 0 && slug.isNotBlank() && episodeSlug.isNotBlank())
-                    require(provider in listOf("kaa", "anipm", "dunya") || provider.startsWith("anivexa:"))
+                    require(provider in listOf("kaa", "anipm", "anipm-pk", "dunya") || provider.startsWith("anivexa:"))
                     Page.Player(anime, ProviderTitle(slug, row.optString("showTitle"), row.optString("originalTitle"),
                         row.optInt("showYear").takeIf { it > 0 }, row.optInt("score"), provider),
                         Episode(number, episodeSlug, row.optString("episodeTitle")))

@@ -16,17 +16,17 @@ interface AnimeProvider {
 
 internal fun networkProviders(): List<AnimeProvider> {
     val anivexa = AnivexaSource()
-    val anipm = AniPmSource()
-    val dunya = AnimeDunyaSource()
-    return listOf(KaaSource(), object : AnimeProvider {
-        override val id = "anipm"
+    fun settlar(anipm: AniPmSource) = object : AnimeProvider {
+        override val id = anipm.providerId
         override suspend fun search(anime: Anime, onResults: suspend (List<ProviderTitle>) -> Unit) =
             listOfNotNull(anipm.show(anime)).also { onResults(it) }
         override suspend fun episodes(show: ProviderTitle) = anipm.episodes(show)
         override suspend fun streams(show: ProviderTitle, episode: Episode, onCandidates: suspend (List<StreamInfo>) -> Unit) =
             anipm.streams(show, episode, onCandidates)
         override fun invalidate(animeId: Int) = anipm.invalidate(animeId)
-    }, object : AnimeProvider {
+    }
+    val dunya = AnimeDunyaSource()
+    return listOf(KaaSource(), settlar(AniPmSource("https://anipm.pk", "anipm-pk")), settlar(AniPmSource()), object : AnimeProvider {
         override val id = "dunya"
         override suspend fun search(anime: Anime, onResults: suspend (List<ProviderTitle>) -> Unit) =
             listOfNotNull(dunya.show(anime)).also { onResults(it) }

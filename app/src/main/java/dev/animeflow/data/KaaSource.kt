@@ -8,8 +8,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
@@ -22,8 +20,8 @@ class KaaSource : AnimeProvider {
     private val searchCache = ConcurrentHashMap<Int, CacheEntry<List<ProviderTitle>>>()
     private val episodesCache = ConcurrentHashMap<String, CacheEntry<List<Episode>>>()
     private val pageCache = ConcurrentHashMap<String, CacheEntry<JSONObject>>()
-    private val pageLocks = Array(32) { Mutex() }
-    private val episodeLocks = Array(32) { Mutex() }
+    private val pageLocks = KeyedMutex<String>()
+    private val episodeLocks = KeyedMutex<String>()
     override fun invalidate(animeId: Int) {
         searchCache.remove(animeId)?.data.orEmpty().forEach(::invalidateTitle)
     }
@@ -101,7 +99,7 @@ class KaaSource : AnimeProvider {
     override suspend fun episodes(show: ProviderTitle): List<Episode> {
         if (episodesCache.size > 96) episodesCache.clear()
         cached(episodesCache[show.slug])?.let { return it }
-        return episodeLocks[(show.slug.hashCode() and Int.MAX_VALUE) % episodeLocks.size].withLock {
+        return episodeLocks.withLock(show.slug) {
         cached(episodesCache[show.slug])?.let { return@withLock it }
         val slug = safeSegment(show.slug)
         val first = try { episodePage(slug, 1) }
@@ -150,7 +148,7 @@ class KaaSource : AnimeProvider {
 
     private suspend fun episodePage(slug: String, ep: Int): JSONObject {
         val key = "$slug:$ep"
-        return pageLocks[(key.hashCode() and Int.MAX_VALUE) % pageLocks.size].withLock {
+        return pageLocks.withLock(key) {
             cached(pageCache[key])?.let { return@withLock it }
             val response = Http.jsonGet("$base/api/show/$slug/episodes?ep=$ep&lang=ja-JP")
             if (pageCache.size > 256) pageCache.clear()
@@ -195,7 +193,7 @@ class KaaSource : AnimeProvider {
             // known KAA player only use an ID to form a fixed, known CDN URL.
             if (!knownPlayer && videoId == null) return@mapNotNull null
             item
-        }
+        }.distinctBy { it.optString("src") }
         val results = supervisorScope {
             val permits = Semaphore(3)
             inputs.map { item ->
@@ -228,11 +226,19 @@ class KaaSource : AnimeProvider {
                                     "$serverName · HLS")
                             }
                         }
-                        candidate?.also { onCandidates(listOf(it)) }
+                        val routes = buildList {
+                            if (candidate != null) add(candidate)
+                            if (fallback != null && candidate?.url != fallback) {
+                                add(StreamInfo(fallback, "https://krussdomi.com/", "https://krussdomi.com",
+                                    "$serverName · HLS", candidate?.subtitles.orEmpty()))
+                            }
+                        }
+                        if (routes.isNotEmpty()) onCandidates(routes)
+                        routes
                     }
                 }
             }.awaitAll()
-        }.filterNotNull()
+        }.flatten()
         if (results.isEmpty()) error("Видеосерверы недоступны")
         return StreamRanking.rank(results)
     }

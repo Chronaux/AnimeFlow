@@ -38,7 +38,11 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
         saving = scope.launch { while (isActive) { delay(4000); if (player.value?.isPlaying == true) save() } }
     }
     private fun item(stream: StreamInfo): MediaItem = MediaItem.Builder().setUri(stream.url)
-        .setMimeType(if (stream.format == "dash") MimeTypes.APPLICATION_MPD else MimeTypes.APPLICATION_M3U8)
+        .setMimeType(when (stream.format) {
+            "mp4" -> MimeTypes.VIDEO_MP4
+            "dash" -> MimeTypes.APPLICATION_MPD
+            else -> MimeTypes.APPLICATION_M3U8
+        })
         .setSubtitleConfigurations(stream.subtitles.map { sub ->
             MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url)).setMimeType(sub.mimeType)
                 .setLanguage(sub.language).setLabel(sub.label)

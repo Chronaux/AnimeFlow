@@ -2,8 +2,6 @@ package dev.animeflow.data
 
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -13,35 +11,41 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Optional independent catalog of source providers. The remote service can fail or
  * change its API at any time; KAA stays usable when it does.
- * Only direct HTTPS HLS sources are passed to Media3; no embeds/DRM/proxies.
+ * Only direct HTTPS HLS, DASH and MP4 sources are passed to Media3; no embeds/DRM/proxies.
  */
-internal class AnivexaSource {
+internal class AnivexaSource(
+    private val request: suspend (String) -> JSONObject = { Http.jsonGet(it) }
+) {
     private val base = "https://lvrcdn2.rewcrew.lv"
-    // Focus on direct-stream providers observed to return usable video.
-    // Do not probe embed-only/no-result providers on every details screen.
+    // Keep fast, existing routes independent. New routes use small batches so one
+    // slow provider cannot hold up the whole index or queue nine more requests.
+    private val batches = listOf(
+        listOf("animeonsen", "anipm", "anihq"),
+        listOf("pahenime", "animesalt", "animeheaven"),
+        listOf("mmani", "animegg", "animenosub")
+    )
     internal val providerIds = listOf(
         "anineko", "anizone", "anikoto", "reanime", "mkissa", "anibd", "kaa",
         "animedunya", "senshi"
-    )
+    ) + batches.flatten()
     private data class CacheEntry(val expiresAt: Long, val value: JSONObject)
     private val episodesCache = ConcurrentHashMap<String, CacheEntry>()
-    private val indexMutex = Array(32) { Mutex() }
+    private val indexMutex = KeyedMutex<String>()
 
     fun invalidate(id: Int) { episodesCache.keys.removeAll { it.startsWith("$id:") } }
 
     private suspend fun index(anilistId: Int, provider: String): JSONObject {
-        val key = "$anilistId:$provider"
+        val route = batches.firstOrNull { provider in it }?.joinToString("/") ?: provider
+        val key = "$anilistId:$route"
         require(anilistId > 0) { "Некорректный AniList ID" }
         episodesCache[key]?.takeIf { it.expiresAt > System.currentTimeMillis() }
             ?.let { return it.value }
         // Deduplicate a provider lookup; unrelated providers may complete independently.
-        return indexMutex[(key.hashCode() and Int.MAX_VALUE) % indexMutex.size].withLock {
+        return indexMutex.withLock(key) {
             episodesCache[key]?.takeIf {
                 it.expiresAt > System.currentTimeMillis()
             }?.let { return@withLock it.value }
-            val response = Http.jsonGet(
-                "$base/episodes/$provider/$anilistId?map=false"
-            )
+            val response = request("$base/episodes/$route/$anilistId?map=false")
             if (episodesCache.size >= 128) episodesCache.clear()
             episodesCache[key] =
                 CacheEntry(System.currentTimeMillis() + 5 * 60_000, response)
@@ -81,7 +85,7 @@ internal class AnivexaSource {
             ?.optJSONObject("episodes")?.optJSONArray("sub") ?: return emptyList()
         return (0 until rows.length()).mapNotNull { i ->
             val item = rows.optJSONObject(i) ?: return@mapNotNull null
-            val number = item.optInt("number").takeIf { it in 1..10000 } ?: return@mapNotNull null
+            val number = item.optString("number").toIntOrNull()?.takeIf { it in 1..10000 } ?: return@mapNotNull null
             val watchPath = item.optString("id")
             if (!validWatchPath(watchPath, provider, id)) return@mapNotNull null
             Episode(number, watchPath, item.optString("title").takeUnless { it == "null" }.orEmpty(),
@@ -104,7 +108,10 @@ internal class AnivexaSource {
         val id = show.slug.toIntOrNull()?.takeIf { it > 0 } ?: return emptyList()
         val provider = show.provider.removePrefix("anivexa:")
         if (provider !in providerIds || !validWatchPath(episode.slug, provider, id)) return emptyList()
-        return parseStreamResponse(provider, Http.jsonGet("$base/${episode.slug}"))
+        val reply = request("$base/${episode.slug}")
+        if (reply.optInt("anilistId", id) != id || reply.optDouble("episode", episode.number.toDouble()) != episode.number.toDouble() ||
+            reply.optString("audio", "sub") == "dub") return emptyList()
+        return parseStreamResponse(provider, reply)
     }
 
     /** A provider may list episodes but expose only embed URLs, not usable HLS. */
@@ -115,16 +122,17 @@ internal class AnivexaSource {
         val playable = (0 until streams.length()).mapNotNull { i ->
             val item = streams.optJSONObject(i) ?: return@mapNotNull null
             val url = item.optString("url")
+            if (!originalAudio(item.optString("audioLang"))) return@mapNotNull null
             val format = item.optString("type").lowercase()
-            if (format !in setOf("hls", "dash") || !safeHttps(url)) {
+            if (format !in setOf("hls", "dash", "mp4") || !safeHttps(url)) {
                 return@mapNotNull null
             }
             val referer = item.optString("referer").takeIf(::safeHttps)
                 ?: item.optJSONObject("headers")?.optString("Referer")?.takeIf(::safeHttps)
                 ?: "$base/"
-            val origin = try {
+            val origin = item.optJSONObject("headers")?.optString("Origin")?.takeIf(::safeHttps) ?: try {
                 val parsed = URI(referer)
-                "${parsed.scheme}://${parsed.host}"
+                "${parsed.scheme}://${parsed.rawAuthority}"
             } catch (_: Exception) {
                 base
             }
@@ -136,7 +144,7 @@ internal class AnivexaSource {
                 origin = origin,
                 server = "${name(provider)} · ${item.optString("server").ifBlank { "HLS" }}",
                 subtitles = (inner + rootSubtitles).distinctBy { it.url },
-                format = format
+                format = format, hardSub = item.optString("subtitleType").equals("hardsub", true)
             )
         }
         if (playable.isEmpty()) {
@@ -188,7 +196,9 @@ internal class AnivexaSource {
                 .matches(path) && path.startsWith("watch/$provider/$id/sub/$provider-")
 
         fun name(provider: String): String = mapOf(
-            "anineko" to "AniNeko", "anizone" to "AniZone",
+            "anihq" to "AniHQ", "animeonsen" to "AnimeOnsen", "anipm-pk" to "Ani.pm PK",
+            "mmani" to "MMani", "pahenime" to "Pahenime", "animesalt" to "AnimeSalt",
+            "animeheaven" to "AnimeHeaven", "anineko" to "AniNeko", "anizone" to "AniZone",
             "reanime" to "Reanime", "anibd" to "AniBD",
             "anidbapp" to "AniDBApp", "mkissa" to "MKissa",
             "animedunya" to "AnimeDunya", "senshi" to "Senshi",
