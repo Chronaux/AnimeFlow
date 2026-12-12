@@ -13,6 +13,24 @@ class StreamRankingTest {
         )
 
     @Test
+    fun fullHdBeforeUnknownAndLowRegardlessOfLatency() {
+        val low = stream("low", 1, true).copy(maxVideoHeight = 480)
+        val unknown = stream("unknown", 2, true)
+        val high = stream("high", 900, true).copy(maxVideoHeight = 1080)
+        assertEquals(listOf(high, unknown, low), StreamRanking.rank(listOf(low, unknown, high)))
+    }
+
+    @Test
+    fun verifiedHeightSurvivesDuplicateUnverifiedMetadata() {
+        val raw = stream("same", null, true).copy(maxVideoHeight = 1080)
+        val verified = stream("same", 42).copy(maxVideoHeight = 480)
+        val merged = StreamRanking.rank(listOf(raw, verified)).single()
+        assertEquals(480, merged.maxVideoHeight)
+        assertEquals(42L, merged.latencyMs)
+        assertTrue(StreamRanking.hasEnglish(merged))
+    }
+
+    @Test
     fun duplicateVideoUrlsKeepLaterSubtitleMetadata() {
         val bare = stream("same", 20)
         val complete = stream("same", 80, true)

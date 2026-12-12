@@ -14,7 +14,7 @@ class PlaybackControllerTest {
     private fun stream(name: String, english: Boolean = true, referer: String = "https://$name.example/") =
         StreamInfo("https://cdn.example/$name.m3u8", referer, referer.trimEnd('/'), name,
             if (english) listOf(SubtitleTrack("en", "English", "https://cdn.example/en.vtt")) else emptyList(),
-            latencyMs = 5, owner = StreamOwner(title, episode))
+            latencyMs = 5, owner = StreamOwner(title, episode), maxVideoHeight = 1080)
     private class Sources(var primary: List<StreamInfo>, var backup: List<StreamInfo> = emptyList()) : PlaybackSources {
         var waitForBackup = 0L; var primaryWait = 0L
         var refreshes = 0; var refreshed: List<StreamInfo> = emptyList()
@@ -144,6 +144,78 @@ class PlaybackControllerTest {
         advanceTimeBy(4000); runCurrent()
         assertEquals(bare, controller.state.value.stream)
         assertEquals(2, controller.state.value.servers.size)
+        controller.close()
+    }
+
+    @Test fun waitsForFullHdInsteadOfStartingFast480p() = runTest {
+        val low = stream("low").copy(maxVideoHeight = 480)
+        val high = stream("high")
+        val source = Sources(listOf(low), listOf(high)).apply { waitForBackup = 2000 }
+        val controller = PlaybackController(backgroundScope, source)
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent()
+        assertNull(controller.state.value.stream)
+        advanceTimeBy(1999); runCurrent()
+        assertNull(controller.state.value.stream)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(high, controller.state.value.stream)
+        assertEquals(listOf(high, low), controller.state.value.servers)
+        controller.close()
+    }
+
+    @Test fun lowQualityStartsWhenDeadlineExpiresWithoutRestartingForLateHd() = runTest {
+        val low = stream("low").copy(maxVideoHeight = 480)
+        val high = stream("high")
+        val source = Sources(listOf(low), listOf(high)).apply { waitForBackup = 5000 }
+        val controller = PlaybackController(backgroundScope, source)
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent()
+        advanceTimeBy(3000); runCurrent()
+        assertEquals(low, controller.state.value.stream)
+        advanceTimeBy(2000); runCurrent()
+        assertEquals(low, controller.state.value.stream)
+        assertEquals(high, controller.state.value.servers.first())
+        controller.close()
+    }
+
+    @Test fun completedSearchStartsLowImmediatelyAndManualChoiceBypassesGrace() = runTest {
+        val low = stream("low").copy(maxVideoHeight = 720)
+        val high = stream("high")
+        val source = Sources(listOf(low), listOf(high)).apply { waitForBackup = 5000 }
+        val controller = PlaybackController(backgroundScope, source)
+        val request = PlaybackRequest(anime, title, episode)
+        controller.open(request); runCurrent()
+        controller.select(low)
+        assertEquals(low, controller.state.value.stream)
+        advanceTimeBy(5000); runCurrent()
+        assertEquals(low, controller.state.value.stream)
+        source.backup = emptyList(); source.waitForBackup = 0
+        controller.open(request, force = true); runCurrent()
+        assertEquals(low, controller.state.value.stream)
+        controller.close()
+    }
+
+    @Test fun unknownQualityDoesNotBeatVerifiedFullHd() = runTest {
+        val unknown = stream("unknown").copy(maxVideoHeight = null)
+        val high = stream("high")
+        val source = Sources(listOf(unknown), listOf(high)).apply { waitForBackup = 900 }
+        val controller = PlaybackController(backgroundScope, source)
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent()
+        assertNull(controller.state.value.stream)
+        advanceTimeBy(900); runCurrent()
+        assertEquals(high, controller.state.value.stream)
+        controller.close()
+    }
+
+    @Test fun recoveryWaitsForLateFullHdBeforeUsingLowQuality() = runTest {
+        val high = stream("high")
+        val low = stream("low").copy(maxVideoHeight = 480)
+        val backup = stream("backup")
+        val source = Sources(listOf(high, low), listOf(backup)).apply { waitForBackup = 1500 }
+        val controller = PlaybackController(backgroundScope, source)
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent()
+        controller.failure(high, PlaybackFailureKind.UNAVAILABLE); runCurrent()
+        assertNull(controller.state.value.stream)
+        advanceTimeBy(1500); runCurrent()
+        assertEquals(backup, controller.state.value.stream)
         controller.close()
     }
 

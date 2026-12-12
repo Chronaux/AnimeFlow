@@ -205,7 +205,8 @@ fun PlayerPage(
 }
 
 internal fun serverDetails(stream: StreamInfo): String = listOfNotNull(
-    stream.format.uppercase(), stream.latencyMs?.let { "$it мс" },
+    stream.format.uppercase(), stream.maxVideoHeight?.let { "до ${it}p" } ?: "Качество не определено",
+    stream.latencyMs?.let { "$it мс" },
     when {
         stream.hardSub -> "Встроенные субтитры"
         StreamRanking.hasEnglish(stream) -> "EN soft-subs"

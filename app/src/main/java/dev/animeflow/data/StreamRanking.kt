@@ -11,7 +11,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Rank by real HLS manifest time-to-first-response, not ICMP or API latency.
- * A usable English soft-sub stream is preferred over a subtitle-less one.
+ * Prefer verified Full HD or higher; within a quality tier prefer English soft-subs.
  * Unknown latency does not masquerade as a fast server.
  */
 internal object StreamRanking {
@@ -25,11 +25,15 @@ internal object StreamRanking {
             val preferred = variants.sortedWith(compareByDescending<StreamInfo>(::hasEnglish)
                 .thenBy { it.hardSub }.thenByDescending { it.latencyMs != null }
                 .thenByDescending { it.subtitles.size }).first()
+            val measured = variants.filter { it.latencyMs != null }.ifEmpty { variants }
             preferred.copy(subtitles = variants.flatMap { it.subtitles }.distinctBy { it.url },
+                latencyMs = measured.mapNotNull { it.latencyMs }.minOrNull(),
+                maxVideoHeight = measured.mapNotNull { it.maxVideoHeight }.maxOrNull(),
                 hardSub = variants.all { it.hardSub })
         }.sortedWith(
             // A responsive manifest always outranks a subtitle-rich but unreachable link.
             compareByDescending<StreamInfo> { it.latencyMs != null }
+                .thenByDescending { VideoQuality.tier(it.maxVideoHeight) }
                 .thenByDescending(::hasEnglish)
                 .thenBy { it.hardSub }
                 .thenBy { it.latencyMs ?: Long.MAX_VALUE }
@@ -38,7 +42,7 @@ internal object StreamRanking {
     fun verified(streams: List<StreamInfo>): List<StreamInfo> =
         rank(streams.filter { it.latencyMs != null })
 
-    private data class Probe(val latency: Long?, val expiresAt: Long)
+    private data class Probe(val result: StreamProbe?, val expiresAt: Long)
     private val cache = ConcurrentHashMap<String, Probe>()
 
     private val permits = Semaphore(6)
@@ -49,33 +53,37 @@ internal object StreamRanking {
 
     suspend fun probeAndRank(
         streams: List<StreamInfo>,
-        measure: suspend (StreamInfo) -> Long? = { Http.probeLatency(it) },
+        measure: (suspend (StreamInfo) -> Long?)? = null,
         onVerified: (StreamInfo) -> Unit = {}
     ): List<StreamInfo> = supervisorScope {
         val measured = rank(streams).take(16).map { candidate -> async {
             val key = key(candidate)
             // Waiting for an identical in-flight probe does not occupy a network permit.
-            val latency = locks.withLock(key) {
+            val probe = locks.withLock(key) {
                 val now = System.currentTimeMillis()
                 val cached = cache[key]?.takeIf { it.expiresAt > now }
                 when {
-                    candidate.latencyMs != null -> candidate.latencyMs
-                    cached != null -> cached.latency
+                    candidate.latencyMs != null -> StreamProbe(candidate.latencyMs, candidate.maxVideoHeight)
+                    cached != null -> cached.result
                     else -> permits.withPermit {
-                        val responseTime = try { withTimeoutOrNull(4000) { measure(candidate) } }
+                        val response = try { withTimeoutOrNull(4000) {
+                            if (measure == null) Http.probeStream(candidate)
+                            else measure(candidate)?.let { StreamProbe(it, candidate.maxVideoHeight) }
+                        } }
                         catch (cancel: CancellationException) { throw cancel }
                         catch (_: Exception) { null }
                         if (cache.size > 256) {
                             cache.entries.removeAll { it.value.expiresAt < now }
                             if (cache.size > 256) cache.clear()
                         }
-                        cache[key] = Probe(responseTime,
-                            System.currentTimeMillis() + if (responseTime != null) 90_000 else 15_000)
-                        responseTime
+                        cache[key] = Probe(response,
+                            System.currentTimeMillis() + if (response != null) 90_000 else 15_000)
+                        response
                     }
                 }
             }
-            candidate.copy(latencyMs = latency).also { if (latency != null) onVerified(it) }
+            candidate.copy(latencyMs = probe?.latencyMs, maxVideoHeight = probe?.maxVideoHeight ?: candidate.maxVideoHeight)
+                .also { if (probe != null) onVerified(it) }
         } }.awaitAll()
         verified(measured)
     }

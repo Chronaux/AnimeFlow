@@ -30,6 +30,8 @@ internal suspend fun <T> Call.readCancellable(read: (Response) -> T): T =
         })
     }
 
+internal data class StreamProbe(val latencyMs: Long, val maxVideoHeight: Int?)
+
 internal object Http {
     private val client = OkHttpClient.Builder()
         .dispatcher(Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = 8 })
@@ -46,11 +48,13 @@ internal object Http {
         .callTimeout(4, TimeUnit.SECONDS)
         .build()
 
-    suspend fun probeLatency(stream: StreamInfo): Long? {
+    suspend fun probeLatency(stream: StreamInfo): Long? = probeStream(stream)?.latencyMs
+
+    suspend fun probeStream(stream: StreamInfo): StreamProbe? {
         val request = Request.Builder().url(stream.url)
             .header("User-Agent", "Mozilla/5.0 (Android; AnimeFlow)")
             .header("Referer", stream.referer).header("Origin", stream.origin)
-            .apply { if (stream.format == "mp4") header("Range", "bytes=0-63") }.build()
+            .apply { if (stream.format == "mp4") header("Range", "bytes=0-65535") }.build()
         val started = System.nanoTime()
         return probeClient.newCall(request).readCancellable { response ->
             if (!response.isSuccessful) return@readCancellable null
@@ -58,18 +62,22 @@ internal object Http {
             if (stream.format == "mp4") {
                 if (!source.request(12) || !isMp4Header(source.buffer.clone().readByteArray(12)))
                     return@readCancellable null
-                return@readCancellable (System.nanoTime() - started) / 1_000_000
             }
-            // Read at most 4 KiB; never download segments during discovery.
+            // Inspect up to 64 KiB of a manifest or MP4 prefix, never download video segments.
             val buffer = okio.Buffer()
-            while (buffer.size < 4096) {
-                val read = source.read(buffer, 4096 - buffer.size)
-                if (read == -1L) break
-                if (ManifestFormat.matches(buffer.clone().readUtf8(), stream.format)) break
+            val limit = 65_536L
+            var complete = false
+            while (buffer.size < limit) {
+                val read = source.read(buffer, limit - buffer.size)
+                if (read == -1L) { complete = true; break }
             }
-            val header = buffer.readUtf8()
-            if (!ManifestFormat.matches(header, stream.format)) return@readCancellable null
-            (System.nanoTime() - started) / 1_000_000
+            val height = if (stream.format == "mp4") VideoQuality.mp4Height(buffer.readByteArray())
+                else {
+                    val manifest = buffer.readUtf8()
+                    if (!ManifestFormat.matches(manifest, stream.format)) return@readCancellable null
+                    VideoQuality.manifestHeight(manifest, stream.format, complete)
+                }
+            StreamProbe((System.nanoTime() - started) / 1_000_000, height ?: stream.maxVideoHeight)
         }
     }
 

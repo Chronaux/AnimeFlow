@@ -29,7 +29,7 @@ data class StreamInfo(val url: String, val referer: String, val origin: String,
     val server: String, val subtitles: List<SubtitleTrack> = emptyList(),
     val extractionNote: String = "", val latencyMs: Long? = null,
     val format: String = "hls", val hardSub: Boolean = false,
-    val owner: StreamOwner? = null) {
+    val owner: StreamOwner? = null, val maxVideoHeight: Int? = null) {
     val key: StreamKey get() = StreamKey(url, referer, origin, format)
 }
 

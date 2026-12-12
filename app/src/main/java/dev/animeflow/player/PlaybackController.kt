@@ -28,6 +28,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     private var preload: Job? = null
     private var countdown: Job? = null
     private var subtitleGrace: Job? = null
+    private var qualityGrace: Job? = null
     private var discovering = false
     private val failed = HashSet<StreamKey>()
     private val retried = HashSet<StreamKey>()
@@ -65,7 +66,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
             discovering = false
             if (state.value.stream == null && recovery?.isActive != true) {
                 val last = state.value.servers.firstOrNull(::allowed)
-                if (last != null && state.value.phase == PlaybackPhase.RESOLVING) connect(last)
+                if (last != null && state.value.phase in listOf(PlaybackPhase.RESOLVING, PlaybackPhase.RECOVERING)) connect(last)
                 else terminal(failure ?: "Нет доступного потока для этой серии с выбранными предпочтениями")
             }
         }
@@ -79,25 +80,39 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
                 val enriched = current?.let { old -> servers.firstOrNull { it.key == old.key } ?: old }
                 mutableState.update { it.copy(servers = servers, stream = enriched) }
                 if (current == null && state.value.phase in listOf(PlaybackPhase.RESOLVING, PlaybackPhase.RECOVERING)) {
-                    val best = servers.firstOrNull(::allowed) ?: return@verifyStreams
-                    // A fast bare CDN should not win a race against a nearly-ready EN track.
-                    // Never postpone an English stream, recovery or a manual selection.
-                    if (state.value.phase == PlaybackPhase.RECOVERING || StreamRanking.hasEnglish(best)) connect(best)
-                    else if (subtitleGrace?.isActive != true) {
-                        subtitleGrace = scope.launch {
-                            delay(250)
-                            if (generation == epoch && state.value.phase == PlaybackPhase.RESOLVING)
-                                state.value.servers.firstOrNull(::allowed)?.let(::connect)
-                        }
-                    }
+                    chooseAutomatic(epoch)
                 }
             }
         }
         Unit
     }
+    /** Start the quality deadline at the first viable candidate, never reset it on later responses. */
+    private fun chooseAutomatic(epoch: Long) {
+        val best = state.value.servers.firstOrNull(::allowed) ?: return
+        if (!discovering) { connect(best); return }
+        if (VideoQuality.tier(best.maxVideoHeight) == 2) {
+            if (StreamRanking.hasEnglish(best) || state.value.phase == PlaybackPhase.RECOVERING) {
+                connect(best)
+            } else if (subtitleGrace?.isActive != true) {
+                subtitleGrace = scope.launch {
+                    delay(250)
+                    if (canChoose(epoch)) state.value.servers.firstOrNull(::allowed)?.let(::connect)
+                }
+            }
+        } else if (qualityGrace?.isActive != true) {
+            qualityGrace = scope.launch {
+                delay(3000)
+                if (canChoose(epoch)) state.value.servers.firstOrNull(::allowed)?.let(::connect)
+            }
+        }
+    }
+
+    private fun canChoose(epoch: Long) = generation == epoch && state.value.stream == null &&
+        state.value.phase in listOf(PlaybackPhase.RESOLVING, PlaybackPhase.RECOVERING)
+
     private fun allowed(stream: StreamInfo) = stream.key !in failed && (!requireEnglish || StreamRanking.hasEnglish(stream))
     private fun connect(stream: StreamInfo) {
-        subtitleGrace?.cancel()
+        subtitleGrace?.cancel(); qualityGrace?.cancel()
         mutableState.update { it.copy(stream = stream, phase = PlaybackPhase.CONNECTING,
             error = null, ended = false, revision = it.revision + 1) }
     }
@@ -145,7 +160,9 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
                     if (choice != null) {
                         if (choice.key != stream.key) failed.add(stream.key)
                         mutableState.update { it.copy(servers = StreamRanking.rank(it.servers + verified)) }
-                        connect(choice); return@launch
+                        val better = state.value.servers.firstOrNull(::allowed)
+                            ?.takeIf { VideoQuality.tier(it.maxVideoHeight) > VideoQuality.tier(choice.maxVideoHeight) }
+                        connect(better ?: choice); return@launch
                     }
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { }
@@ -153,8 +170,10 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
             if (epoch != generation) return@launch
             failed.add(stream.key); sources.reject(stream)
             val next = state.value.servers.firstOrNull(::allowed)
-            if (next != null) connect(next)
-            else if (discovering) mutableState.update { it.copy(stream = null, phase = PlaybackPhase.RECOVERING) }
+            if (next != null || discovering) {
+                mutableState.update { it.copy(stream = null, phase = PlaybackPhase.RECOVERING) }
+                chooseAutomatic(epoch)
+            }
             else terminal(when (kind) {
                 PlaybackFailureKind.DECODER -> "Не удалось декодировать видео. Совместимого резерва нет"
                 else -> "Подходящие видеосерверы недоступны. Выберите сервер вручную или повторите загрузку"
@@ -162,6 +181,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
         }
     }
     private fun terminal(message: String) {
+        subtitleGrace?.cancel(); qualityGrace?.cancel()
         mutableState.update { it.copy(stream = null, phase = PlaybackPhase.FAILED, error = message) }
     }
     fun retry() {
@@ -217,7 +237,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     fun cancelNext() { nextCancelled = true; countdown?.cancel(); mutableState.update { it.copy(nextCountdown = null) } }
     fun consumeNext(): Episode? = state.value.pendingEpisode.also { mutableState.update { row -> row.copy(pendingEpisode = null) } }
     private fun stopJobs() {
-        subtitleGrace?.cancel(); discovery?.cancel(); episodeJob?.cancel(); recovery?.cancel(); preload?.cancel(); countdown?.cancel()
+        subtitleGrace?.cancel(); qualityGrace?.cancel(); discovery?.cancel(); episodeJob?.cancel(); recovery?.cancel(); preload?.cancel(); countdown?.cancel()
         discovering = false
     }
     fun close() { stopJobs(); generation++; mutableState.value = PlaybackState(autoNext = state.value.autoNext) }

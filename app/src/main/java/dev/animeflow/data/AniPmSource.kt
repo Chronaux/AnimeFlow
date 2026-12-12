@@ -157,7 +157,7 @@ internal class AniPmSource(
             val title = listOf(label, server, if (hardSub) "встроенные субтитры" else "soft-subs")
                 .filter { it.isNotBlank() }.joinToString(" · ")
             variants += StreamInfo(url, referer, "https://${URI(referer).rawAuthority}", title, tracks,
-                format = kind, hardSub = hardSub)
+                format = kind, hardSub = hardSub, maxVideoHeight = VideoQuality.providerHeight(item))
         }
         add(data)
         for (key in listOf("sources", "servers")) {

@@ -159,7 +159,8 @@ internal class AnivexaSource(
                 origin = origin,
                 server = "${name(provider)} · ${item.optString("server").ifBlank { format.uppercase() }}",
                 subtitles = (inner + rootSubtitles).distinctBy { it.url },
-                format = format, hardSub = item.optString("subtitleType").equals("hardsub", true)
+                format = format, hardSub = item.optString("subtitleType").equals("hardsub", true),
+                maxVideoHeight = VideoQuality.providerHeight(item)
             )
         }
         if (playable.isEmpty()) {
