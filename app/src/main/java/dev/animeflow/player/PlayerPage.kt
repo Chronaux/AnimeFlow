@@ -480,7 +480,7 @@ internal fun EmbeddedPlayer(
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
                     setKeepContentOnPlayerReset(true)
-                    subtitleView?.setApplyEmbeddedStyles(true)
+                    subtitleView?.applyAnimeSubtitleStyle()
                     // Only video/subtitles belong to PlayerView. All visual controls
                     // and the loading state are rendered using the Compose theme.
                 }

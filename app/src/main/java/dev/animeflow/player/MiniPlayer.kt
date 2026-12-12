@@ -54,7 +54,10 @@ internal fun MiniPlayer(modifier: Modifier, model: PlayerViewModel, state: Playb
                 Box(Modifier.width(100.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(9.dp))
                     .background(Color.Black), contentAlignment = Alignment.Center) {
                     if (exo != null && !failed && state.stream != null) {
-                        AndroidView(factory = { PlayerView(it).apply { useController = false } },
+                        AndroidView(factory = { PlayerView(it).apply {
+                            useController = false
+                            subtitleView?.applyAnimeSubtitleStyle()
+                        } },
                             modifier = Modifier.fillMaxSize(), onRelease = { it.player = null },
                             update = { it.player = exo; it.keepScreenOn = playing })
                     } else if (failed) Icon(Icons.Default.ErrorOutline, null)
