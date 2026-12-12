@@ -58,7 +58,8 @@ fun PlayerPage(
     model: PlayerViewModel,
     store: WatchStore,
     onBack: () -> Unit,
-    onEpisodeChange: (Episode) -> Unit
+    onEpisodeChange: (Episode) -> Unit,
+    mini: Boolean, onMinimize: () -> Unit, onExpand: () -> Unit, onCloseMini: () -> Unit
 ) {
     val state by model.state.collectAsStateWithLifecycle()
     val watch by store.snapshot.collectAsStateWithLifecycle()
@@ -68,6 +69,7 @@ fun PlayerPage(
     val servers = state.servers
     val error = state.error
     val pending = state.request != request || state.phase in listOf(PlaybackPhase.RESOLVING, PlaybackPhase.RECOVERING)
+    var episodeSheet by remember { mutableStateOf(false) }
     var serverSheet by remember { mutableStateOf(false) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     val favorite = watch.library[anime.id]?.favorite == true
@@ -111,6 +113,11 @@ fun PlayerPage(
         onDispose { if (activity?.isChangingConfigurations != true) model.leave() }
     }
 
+    if (mini) {
+        MiniPlayer(modifier, model, state, anime.title, episode.number, onExpand, onCloseMini, onEpisodeChange)
+        return
+    }
+
     Column(modifier.fillMaxSize().background(PageBg)
         .then(if (fullscreen) Modifier else Modifier.systemBarsPadding())) {
         val frameModifier = if (fullscreen) Modifier.fillMaxWidth().weight(1f)
@@ -145,10 +152,11 @@ fun PlayerPage(
                 onSelectServer = model.controller::select,
                 onStreamFailed = { _, _ -> },
                 fullscreen = fullscreen, onToggleFullscreen = { fullscreen = !fullscreen },
-                title = anime.title, onBack = onBack, onReady = {},
+                title = anime.title, onBack = onBack, onReady = {}, onMinimize = onMinimize,
+                 onEpisodes = { episodeSheet = true }, autoNext = autoNext, onAutoNextChange = model::autoNext,
                  onEnded = {}, retainedEngine = model.engine,
                  autoNextRemaining = nextCountdown,
-                 onCancelAutoNext = model.controller::cancelNext,
+                 onCancelAutoNext = model.controller::cancelNext, onReplay = model.controller::replay,
                  onPlayNextNow = { followingEpisode?.let(onEpisodeChange) },
                 onPreviousEpisode = episodeList.lastOrNull { it.number < episode.number }?.let { previous -> { onEpisodeChange(previous) } },
                 onNextEpisode = episodeList.firstOrNull { it.number > episode.number }?.let { next -> { onEpisodeChange(next) } }
@@ -175,18 +183,36 @@ fun PlayerPage(
             autoNext = autoNext, onAutoNextChange = model::autoNext
         )
     }
+    if (episodeSheet) ModalBottomSheet(onDismissRequest = { episodeSheet = false },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = PageBg) {
+        PlayerEpisodes(anime.title, episode, episodeList, loadingEpisodes, episodeError,
+            episodeList.associate { it.number to store.position(anime.id, it.number) },
+            onSelect = { episodeSheet = false; if (it.number != episode.number) onEpisodeChange(it) },
+            onRetry = model.controller::loadEpisodes, modifier = Modifier.fillMaxWidth().weight(1f),
+            completed = episodeList.filter { store.isCompleted(anime.id, it.number) }.map { it.number }.toSet())
+    }
     if (serverSheet) ModalBottomSheet(onDismissRequest = { serverSheet = false }, containerColor = SurfaceOne) {
         Text("Источники просмотра", Modifier.padding(20.dp), fontSize = 20.sp)
         Column(Modifier.navigationBarsPadding().verticalScroll(rememberScrollState())) {
             servers.forEach { candidate ->
                 ListItem(headlineContent = { Text(candidate.server) },
-                    supportingContent = { Text(if (StreamRanking.hasEnglish(candidate)) "EN soft-subs" else "Английские soft-subs не обнаружены") },
+                    supportingContent = { Text(serverDetails(candidate)) },
                     modifier = Modifier.clickable { model.controller.select(candidate); serverSheet = false },
                     colors = ListItemDefaults.colors(containerColor = SurfaceOne))
             }
         }
     }
 }
+
+internal fun serverDetails(stream: StreamInfo): String = listOfNotNull(
+    stream.format.uppercase(), stream.latencyMs?.let { "$it мс" },
+    when {
+        stream.hardSub -> "Встроенные субтитры"
+        StreamRanking.hasEnglish(stream) -> "EN soft-subs"
+        stream.subtitles.isNotEmpty() -> "Без EN"
+        else -> "Нет внешних субтитров"
+    }
+).joinToString(" · ")
 
 private fun Context.findActivity(): Activity? {
     var candidate: Context = this
@@ -294,10 +320,11 @@ internal fun EmbeddedPlayer(
     onReady: () -> Unit,
     onEnded: () -> Unit = {},
     autoNextRemaining: Int? = null, onCancelAutoNext: () -> Unit = {},
-    onPlayNextNow: () -> Unit = {},
+    onPlayNextNow: () -> Unit = {}, onReplay: () -> Unit = {},
     onPreviousEpisode: (() -> Unit)? = null,
     onNextEpisode: (() -> Unit)? = null,
     onFirstFrame: () -> Unit = {},
+    onEpisodes: (() -> Unit)? = null, onMinimize: (() -> Unit)? = null, autoNext: Boolean = true, onAutoNextChange: ((Boolean) -> Unit)? = null,
     retainedEngine: Media3PlaybackEngine? = null
 ) {
     val context = LocalContext.current
@@ -318,6 +345,17 @@ internal fun EmbeddedPlayer(
     }
     val nativePlayer by engine.player.collectAsStateWithLifecycle()
     val exo = nativePlayer ?: return
+    val window = context.findActivity()?.window
+    var brightness by remember(window, fullscreen) {
+        mutableFloatStateOf(window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: runCatching {
+            android.provider.Settings.System.getInt(context.contentResolver,
+                android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f
+        }.getOrDefault(.5f))
+    }
+    if (fullscreen && window != null) DisposableEffect(window) {
+        val previous = window.attributes.screenBrightness
+        onDispose { window.attributes = window.attributes.apply { screenBrightness = previous } }
+    }
 
     var isPlaying by remember(exo) { mutableStateOf(exo.isPlaying) }
     var controlsVisible by remember(exo) { mutableStateOf(true) }
@@ -329,7 +367,7 @@ internal fun EmbeddedPlayer(
     var videoHeight by remember(exo) { mutableIntStateOf(0) }
     var controlInteraction by remember(exo) { mutableIntStateOf(0) }
     var scrubbing by remember(exo) { mutableStateOf(false) }
-    DisposableEffect(engine, lifecycleOwner) {
+    if (retainedEngine == null) DisposableEffect(engine, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> engine.onStop()
@@ -446,7 +484,7 @@ internal fun EmbeddedPlayer(
                     // and the loading state are rendered using the Compose theme.
                 }
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize(), onRelease = { it.player = null },
             update = {
                 it.player = exo
                 it.keepScreenOn = isPlaying
@@ -457,6 +495,19 @@ internal fun EmbeddedPlayer(
         )
         PlayerGestureSurface(
             canSeek = durationMs > 0 && exo.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM),
+            fullscreen = fullscreen,
+            onSwipeDown = if (fullscreen) onToggleFullscreen else onMinimize,
+            onSwipeUp = if (fullscreen) onEpisodes else onToggleFullscreen,
+            onLevel = { left, delta ->
+                if (left) {
+                    brightness = (brightness + delta).coerceIn(.02f, 1f)
+                    if (window != null) window.attributes = window.attributes.apply { screenBrightness = brightness }
+                    brightness
+                } else {
+                    exo.volume = (exo.volume + delta).coerceIn(0f, 1f)
+                    exo.volume
+                }
+            },
             onTap = { controlsVisible = if (isPlaying) !controlsVisible else true; controlInteraction++ },
             onSkip = { delta ->
                 val target = (exo.currentPosition + delta).coerceIn(0, durationMs.coerceAtLeast(0))
@@ -478,7 +529,7 @@ internal fun EmbeddedPlayer(
                     bufferedPositionMs = bufferedPositionMs),
                 episodeNumber = episodeNumber, fullscreen = fullscreen,
                 onPlayPause = {
-                    if (playbackState == Player.STATE_ENDED) { exo.seekTo(0); exo.play() }
+                    if (playbackState == Player.STATE_ENDED) { onReplay(); exo.seekTo(0); exo.play() }
                     else if (exo.playWhenReady) exo.pause() else exo.play()
                 },
                 onSeek = { exo.seekTo(it); positionMs = it },
@@ -490,6 +541,11 @@ internal fun EmbeddedPlayer(
                 title = title, onBack = { if (fullscreen) onToggleFullscreen() else onBack() },
                 onPreviousEpisode = onPreviousEpisode, onNextEpisode = onNextEpisode,
                 onScrubbing = { scrubbing = it },
+                onMinimize = onMinimize, onEpisodes = onEpisodes,
+                autoNext = autoNext, onAutoNextChange = onAutoNextChange,
+                serverCount = availableServers.size, onServers = { settingsSection = "servers"; settingsMenu = true },
+                captions = stream.hardSub || (!textDisabled && selectedSubtitle != null),
+                onCaptions = { settingsSection = "subs"; settingsMenu = true },
                 settings = {
             Box {
             PlayerIconButton(Icons.Default.Settings, "Настройки плеера", onClick = {
@@ -514,7 +570,7 @@ internal fun EmbeddedPlayer(
                         text = { Text("Сервер · ${stream.server}") },
                         leadingIcon = { Icon(Icons.Default.Dns, null) },
                         onClick = { settingsSection = "servers" },
-                        enabled = availableServers.size > 1
+                        enabled = availableServers.isNotEmpty()
                     )
                     DropdownMenuItem(
                         text = { Text("Субтитры · " +
@@ -557,8 +613,7 @@ internal fun EmbeddedPlayer(
                                         Column {
                                             Text(candidate.server, maxLines = 1)
                                             Text(
-                                                candidate.latencyMs?.let { "$it мс" }
-                                                    ?: "Скорость не определена",
+                                                serverDetails(candidate),
                                                 color = Muted, fontSize = 11.sp
                                             )
                                         }

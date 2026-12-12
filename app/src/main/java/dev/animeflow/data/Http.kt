@@ -46,14 +46,20 @@ internal object Http {
         .callTimeout(4, TimeUnit.SECONDS)
         .build()
 
-    suspend fun hlsManifestLatency(stream: StreamInfo): Long? {
+    suspend fun probeLatency(stream: StreamInfo): Long? {
         val request = Request.Builder().url(stream.url)
             .header("User-Agent", "Mozilla/5.0 (Android; AnimeFlow)")
-            .header("Referer", stream.referer).header("Origin", stream.origin).build()
+            .header("Referer", stream.referer).header("Origin", stream.origin)
+            .apply { if (stream.format == "mp4") header("Range", "bytes=0-63") }.build()
         val started = System.nanoTime()
         return probeClient.newCall(request).readCancellable { response ->
             if (!response.isSuccessful) return@readCancellable null
             val source = response.body?.source() ?: return@readCancellable null
+            if (stream.format == "mp4") {
+                if (!source.request(12) || !isMp4Header(source.buffer.clone().readByteArray(12)))
+                    return@readCancellable null
+                return@readCancellable (System.nanoTime() - started) / 1_000_000
+            }
             // Read at most 4 KiB; never download segments during discovery.
             val buffer = okio.Buffer()
             while (buffer.size < 4096) {
@@ -100,6 +106,13 @@ internal object Http {
             JSONObject(value.ifBlank { "{}" })
         }
     }
+}
+
+internal fun isMp4Header(bytes: ByteArray): Boolean {
+    if (bytes.size < 12 || String(bytes, 4, 4, Charsets.US_ASCII) != "ftyp") return false
+    val size = java.nio.ByteBuffer.wrap(bytes).int
+    return size >= 16 && String(bytes, 8, 4, Charsets.US_ASCII).trim() in
+        setOf("isom", "iso2", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1", "dash", "M4V", "MSNV", "cmfc")
 }
 
 internal object ManifestFormat {

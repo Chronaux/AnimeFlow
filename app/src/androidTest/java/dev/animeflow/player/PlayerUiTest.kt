@@ -189,4 +189,51 @@ class PlayerUiTest {
         screenshot("player-quality-sheet",fullWindow=true)
     }
 
+    @Test fun streamTubeControlsExposeCaptionsAutoplayServersAndMinimize() {
+        var autoplay by mutableStateOf(true)
+        var captions = false
+        var servers = false
+        var minimized = false
+        compose.setContent { TestScene {
+            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                PlayerChrome(PlayerChromeState(60_000, 1_512_000, canSeek = true), 4, false,
+                    onPlayPause = {}, onSeek = {}, onSkip = {}, onToggleFullscreen = {},
+                    onInteraction = {}, onScrubbing = {}, settings = {},
+                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                    title = "Frieren", autoNext = autoplay, onAutoNextChange = { autoplay = it },
+                    onCaptions = { captions = true }, onMinimize = { minimized = true },
+                    serverCount = 3, onServers = { servers = true })
+            }
+        } }
+        compose.onNodeWithContentDescription("Автопереход").performClick()
+        compose.onNodeWithContentDescription("Субтитры").performClick()
+        compose.onNodeWithContentDescription("Выбрать сервер").performClick()
+        compose.onNodeWithContentDescription("Свернуть плеер").performClick()
+        compose.runOnIdle { assertFalse(autoplay); assertTrue(captions && servers && minimized) }
+        screenshot("quick-controls")
+    }
+
+    @Test fun verticalGesturesChooseCenterOrEdgeWithoutSeeking() {
+        var opened = 0
+        var collapsed = 0
+        var seek = 0L
+        val sides = mutableSetOf<Boolean>()
+        compose.setContent { TestScene {
+            PlayerGestureSurface(true, onTap = {}, onSkip = { seek += it }, onHoldSpeed = {},
+                modifier = Modifier.fillMaxSize(), fullscreen = true,
+                onSwipeUp = { opened++ }, onSwipeDown = { collapsed++ },
+                onLevel = { left, _ -> sides.add(left); .5f })
+        } }
+        val surface = compose.onNodeWithTag("player-gesture-surface")
+        surface.performTouchInput { swipeUp() }
+        surface.performTouchInput { swipeDown() }
+        surface.performTouchInput { swipe(Offset(width * .15f, height * .7f), Offset(width * .15f, height * .3f)) }
+        surface.performTouchInput { swipe(Offset(width * .85f, height * .7f), Offset(width * .85f, height * .3f)) }
+        compose.runOnIdle {
+            assertEquals(1, opened)
+            assertEquals(1, collapsed)
+            assertEquals(setOf(true, false), sides)
+            assertEquals(0L, seek)
+        }
+    }
 }

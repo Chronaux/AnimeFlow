@@ -99,4 +99,22 @@ class SourceResolverTest {
         assertEquals(2, fast.extractions)
     }
 
+    @Test fun diskHitDoesNotSuppressNewProviderAndFinalListIsNotDeliveredTwice() = runTest {
+        val dir = java.nio.file.Files.createTempDirectory("discovery").toFile()
+        try {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val old = Adapter("old")
+            fun create(vararg adapters: AnimeProvider) = SourceResolver(dir, adapters.toList(), dispatcher,
+                verify = { rows, publish -> rows.map { it.copy(latencyMs = 5).also(publish) } })
+            create(old).discoverAvailable(anime) {}
+            val second = create(old, Adapter("new"))
+            val found = mutableListOf<String>()
+            second.discoverAvailable(anime) { found.add(it.provider) }
+            assertEquals(setOf("old", "new"), found.toSet())
+            assertEquals(1, old.searches)
+            var callbacks = 0
+            second.streams(ProviderTitle("slug","Title","",2026,100,"old"), Episode(2,"ep2","")) { callbacks++ }
+            assertEquals(1, callbacks)
+        } finally { dir.deleteRecursively() }
+    }
 }

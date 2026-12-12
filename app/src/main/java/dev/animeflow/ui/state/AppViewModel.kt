@@ -17,7 +17,17 @@ sealed interface Page {
     data class Player(val anime: Anime, val show: ProviderTitle, val episode: Episode) : Page
 }
 
-data class NavigationState(val page: Page = Page.Home, val origin: Page = Page.Home)
+data class NavigationState(val page: Page = Page.Home, val origin: Page = Page.Home,
+    val mini: Page.Player? = null) {
+    val player get() = page as? Page.Player ?: mini
+    fun minimize() = if (page is Page.Player) NavigationState(origin, mini = page) else this
+    fun expand() = mini?.let { NavigationState(it, if (page is Page.Detail) origin else page) } ?: this
+    fun next(episode: Episode) = when {
+        page is Page.Player -> copy(page = page.copy(episode = episode))
+        mini != null -> copy(mini = mini.copy(episode = episode))
+        else -> this
+    }
+}
 
 /** Small stable snapshots only; expiring playback URLs are never saved. */
 object NavigationCodec {
@@ -25,6 +35,7 @@ object NavigationCodec {
     private fun tab(value: String): Page = when (value) { "library" -> Page.Favorites; "search" -> Page.Search; else -> Page.Home }
     fun encode(state: NavigationState): String = JSONObject().apply {
         put("schema", 1); put("origin", tab(state.origin))
+        state.mini?.let { put("mini", encode(NavigationState(it))) }
         val page = state.page
         put("page", when (page) { is Page.Detail -> "detail"; is Page.Player -> "player"; else -> tab(page) })
         val anime = when (page) { is Page.Detail -> page.anime; is Page.Player -> page.anime; else -> null }
@@ -38,7 +49,8 @@ object NavigationCodec {
             put("episodeTitle", page.episode.title)
         }
     }.toString()
-    fun decode(value: String?): NavigationState = runCatching {
+    fun decode(value: String?): NavigationState = read(value, true)
+    private fun read(value: String?, allowMini: Boolean): NavigationState = runCatching {
         if (value == null) return NavigationState()
         val row = JSONObject(value)
         require(row.optInt("schema") == 1)
@@ -52,7 +64,7 @@ object NavigationCodec {
                     val number = row.getInt("episode")
                     val episodeSlug = row.getString("episodeSlug")
                     require(number > 0 && slug.isNotBlank() && episodeSlug.isNotBlank())
-                    require(provider in listOf("kaa", "anipm", "dunya") || provider.startsWith("anivexa:"))
+                    require(provider in listOf("kaa", "anipm", "anipm-pk", "dunya") || provider.startsWith("anivexa:"))
                     Page.Player(anime, ProviderTitle(slug, row.optString("showTitle"), row.optString("originalTitle"),
                         row.optInt("showYear").takeIf { it > 0 }, row.optInt("score"), provider),
                         Episode(number, episodeSlug, row.optString("episodeTitle")))
@@ -60,7 +72,9 @@ object NavigationCodec {
             }
             else -> tab(kind)
         }
-        NavigationState(page, origin)
+        val mini = if (allowMini && page !is Page.Player && row.has("mini"))
+            read(row.optString("mini"), false).page as? Page.Player else null
+        NavigationState(page, origin, mini)
     }.getOrDefault(NavigationState())
 }
 
@@ -71,18 +85,18 @@ class AppViewModel(private val saved: SavedStateHandle, val container: AppContai
         saved["navigation"] = NavigationCodec.encode(state)
         mutableNavigation.value = state
     }
-    fun tab(page: Page) = navigate(NavigationState(page))
+    fun tab(page: Page) = navigate(NavigationState(page, mini = navigation.value.mini))
+    fun minimize() = navigate(navigation.value.minimize())
+    fun expand() = navigate(navigation.value.expand())
+    fun dismissMini() = navigate(navigation.value.copy(mini = null))
     fun open(anime: Anime) {
         container.store.cacheAnime(anime)
         container.discovery.open(anime)
-        navigate(NavigationState(Page.Detail(anime), navigation.value.page))
+        navigate(NavigationState(Page.Detail(anime), navigation.value.page, navigation.value.mini))
     }
     fun play(anime: Anime, show: ProviderTitle, episode: Episode) =
-        navigate(navigation.value.copy(page = Page.Player(anime, show, episode)))
-    fun next(episode: Episode) {
-        val current = navigation.value.page as? Page.Player ?: return
-        navigate(navigation.value.copy(page = current.copy(episode = episode)))
-    }
+        navigate(NavigationState(Page.Player(anime, show, episode), navigation.value.origin))
+    fun next(episode: Episode) = navigate(navigation.value.next(episode))
     fun back() {
         val state = navigation.value
         navigate(state.copy(page = when (val page = state.page) {

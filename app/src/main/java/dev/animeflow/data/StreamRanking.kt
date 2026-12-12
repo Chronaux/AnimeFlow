@@ -4,8 +4,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
@@ -44,20 +42,20 @@ internal object StreamRanking {
     private val cache = ConcurrentHashMap<String, Probe>()
 
     private val permits = Semaphore(6)
-    private val locks = Array(64) { Mutex() }
+    private val locks = KeyedMutex<String>()
     private fun key(candidate: StreamInfo) = "${candidate.format}|${candidate.url}|${candidate.referer}|${candidate.origin}"
     fun invalidate() { cache.clear() }
     fun invalidate(stream: StreamInfo) { cache.remove(key(stream)) }
 
     suspend fun probeAndRank(
         streams: List<StreamInfo>,
-        measure: suspend (StreamInfo) -> Long? = { Http.hlsManifestLatency(it) },
+        measure: suspend (StreamInfo) -> Long? = { Http.probeLatency(it) },
         onVerified: (StreamInfo) -> Unit = {}
     ): List<StreamInfo> = supervisorScope {
         val measured = rank(streams).take(16).map { candidate -> async {
             val key = key(candidate)
             // Waiting for an identical in-flight probe does not occupy a network permit.
-            val latency = locks[(key.hashCode() and Int.MAX_VALUE) % locks.size].withLock {
+            val latency = locks.withLock(key) {
                 val now = System.currentTimeMillis()
                 val cached = cache[key]?.takeIf { it.expiresAt > now }
                 when {

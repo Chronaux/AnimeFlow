@@ -32,13 +32,18 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
     private var revision = -1
     private var foreground = true
     private var resumeWanted = false
+    private var sessionVolume = 1f
     private var saving: Job? = null
     private fun startSaving() {
         if (saving?.isActive == true) return
         saving = scope.launch { while (isActive) { delay(4000); if (player.value?.isPlaying == true) save() } }
     }
     private fun item(stream: StreamInfo): MediaItem = MediaItem.Builder().setUri(stream.url)
-        .setMimeType(if (stream.format == "dash") MimeTypes.APPLICATION_MPD else MimeTypes.APPLICATION_M3U8)
+        .setMimeType(when (stream.format) {
+            "mp4" -> MimeTypes.VIDEO_MP4
+            "dash" -> MimeTypes.APPLICATION_MPD
+            else -> MimeTypes.APPLICATION_M3U8
+        })
         .setSubtitleConfigurations(stream.subtitles.map { sub ->
             MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url)).setMimeType(sub.mimeType)
                 .setLanguage(sub.language).setLabel(sub.label)
@@ -107,6 +112,7 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
         exo.setMediaItem(item(stream))
         val position = store.position(animeId, episode)
         if (position > 0) exo.seekTo(position)
+        exo.volume = sessionVolume
         exo.setPlaybackSpeed(store.playbackSpeed())
         if (!foreground) resumeWanted = wanted
         exo.playWhenReady = foreground && wanted
@@ -133,6 +139,7 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
         save()
         val old = player.value
         mutablePlayer.value = null
+        if (old != null) sessionVolume = old.volume
         old?.release()
     }
     fun clear() { releasePlayer(); stream = null; revision = -1; saving?.cancel(); saving = null }
