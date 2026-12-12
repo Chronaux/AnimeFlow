@@ -180,9 +180,7 @@ class KaaSource(
             if (number < 1 || number > 10000 || !hash.matches(Regex("[a-zA-Z0-9_-]+"))) continue
             output += Episode(number, "ep-$number-$hash", row.optString("title").takeUnless { it == "null" }.orEmpty(),
                 row.optLong("duration_ms").takeIf { it > 0 }?.div(60000)?.toInt(),
-                row.optJSONObject("thumbnail")?.optString("sm")?.takeIf {
-                    it.matches(Regex("[a-zA-Z0-9/_-]+"))
-                }?.let { "$base/image/thumbnail/$it.webp" }.orEmpty(),
+                kaaThumbnail(row),
                 row.optLong("duration_ms").takeIf { it > 0 }?.div(1000)?.toInt())
         }
     }
@@ -298,3 +296,17 @@ class KaaSource(
     }
 }
 
+
+internal fun kaaThumbnail(row: JSONObject): String {
+    val sizes = row.optJSONObject("thumbnail")
+    val values = if (sizes == null) listOf(row.optString("thumbnail"))
+        else listOf("md", "sm", "lg", "hq", "url").map { sizes.optString(it) }
+    for (raw in values) {
+        val value = raw.trim()
+        if (AnivexaSource.safeHttps(value)) return value
+        val path = value.removePrefix("/").removePrefix("image/thumbnail/")
+        if (path == "null" || !path.matches(Regex("""[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*(?:\.(?:webp|jpe?g|png))?"""))) continue
+        return "https://kaa.lt/image/thumbnail/" + path + if ('.' in path) "" else ".webp"
+    }
+    return ""
+}

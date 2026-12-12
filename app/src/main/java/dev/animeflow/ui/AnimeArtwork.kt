@@ -3,7 +3,7 @@ package dev.animeflow.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -56,12 +56,14 @@ internal fun AnimeWideArtwork(anime: Anime, modifier: Modifier = Modifier) {
 @Composable
 internal fun AnimePoster(anime: Anime, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val artwork = anime.cover.ifBlank { anime.banner }
+    var failed by remember(anime.cover) { mutableStateOf(false) }
+    val artwork = anime.cover.takeUnless { failed || it.isBlank() } ?: anime.banner
     Box(modifier.aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(SurfaceOne)) {
         if (artwork.isNotBlank()) AsyncImage(
             model = ImageRequest.Builder(context).data(artwork).build(),
+            onError = { failed = true },
             contentDescription = null,
-            contentScale = ContentScale.Crop,
+            contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize()
         )
     }
