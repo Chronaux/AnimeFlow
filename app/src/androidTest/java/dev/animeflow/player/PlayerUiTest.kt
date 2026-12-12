@@ -21,6 +21,14 @@ import dev.animeflow.data.AniPmSource
 import dev.animeflow.data.WatchStore
 import dev.animeflow.data.StreamRanking
 import dev.animeflow.ui.AnimeFeedCard
+import dev.animeflow.ui.AnimeCompactCard
+import dev.animeflow.ui.AnimeWideArtwork
+import dev.animeflow.ui.CatalogTransition
+import dev.animeflow.ui.state.Page
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Text
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
@@ -147,6 +155,39 @@ class PlayerUiTest {
         screenshot("catalog-feed")
         compose.onNodeWithText(anime.title).performClick()
         compose.runOnIdle { assertTrue(opened) }
+    }
+
+    @Test fun posterTransitionsFromListAndGridAtLargeFont() {
+        val artwork = "android.resource://dev.animeflow/${dev.animeflow.R.drawable.ic_launcher_foreground}"
+        val anime = Anime(1, "Тестовый тайтл", "", "", "", artwork, artwork, 2023, 93, 28, emptyList())
+        var screen by mutableStateOf<Page>(Page.Home)
+        var grid by mutableStateOf(false)
+        compose.setContent { TestScene {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.4f)) {
+                Column(Modifier.widthIn(max = 320.dp).statusBarsPadding()) {
+                    CatalogTransition(screen) { page ->
+                        if (page is Page.Detail) {
+                            Column {
+                                AnimeWideArtwork(page.anime, Modifier.fillMaxWidth().aspectRatio(1.9f))
+                                TextButton(onClick = { screen = Page.Home }) { Text("К каталогу") }
+                            }
+                        } else {
+                            val open = { screen = Page.Detail(anime) }
+                            if (grid) Box(Modifier.width(136.dp)) { AnimeCompactCard(anime, open) }
+                            else AnimeFeedCard(anime, open)
+                        }
+                    }
+                }
+            }
+        } }
+        repeat(2) { pass ->
+            compose.runOnIdle { grid = pass == 1 }
+            compose.onNodeWithText(anime.title).assertIsDisplayed().performClick()
+            compose.onNodeWithText("К каталогу").assertIsDisplayed()
+            if (pass == 0) screenshot("poster-large-font")
+            compose.onNodeWithText("К каталогу").performClick()
+            compose.onNodeWithText(anime.title).assertIsDisplayed()
+        }
     }
 
     @Test fun liveBackupCanPlayJapaneseVideoWithEnglishSubtitlesWhenCdnIsReachable() {

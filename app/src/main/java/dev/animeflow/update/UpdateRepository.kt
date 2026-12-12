@@ -146,7 +146,7 @@ object UpdateRepository {
             val trusted = installed.signingInfo?.apkContentsSigners?.toSet().orEmpty()
             if (trusted.isEmpty() || trusted != packageInfo?.signingInfo?.apkContentsSigners?.toSet())
                 throw IOException("Подпись APK не совпадает с установленным приложением")
-            if (packageInfo == null || packageInfo.packageName != context.packageName ||
+            if (packageInfo.packageName != context.packageName ||
                 packageInfo.longVersionCode != release.versionCode || packageInfo.versionName != release.versionName ||
                 packageInfo.longVersionCode <= installed.longVersionCode) {
                 throw IOException("APK содержит другой пакет или номер версии")

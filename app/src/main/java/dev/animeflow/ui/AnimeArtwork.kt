@@ -40,17 +40,15 @@ internal fun AnimeWideArtwork(anime: Anime, modifier: Modifier = Modifier) {
                 modifier = Modifier.fillMaxSize().blur(24.dp)
             )
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .48f)))
-            AsyncImage(
-                model = ImageRequest.Builder(context).data(poster).build(),
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxHeight(.94f).aspectRatio(2f / 3f)
-                    .clip(RoundedCornerShape(8.dp))
-            )
+            AnimePoster(anime, Modifier.fillMaxHeight(.94f).aspectRatio(2f / 3f).catalogPoster(anime.id))
         }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
             Color.Black.copy(alpha = .12f), Color.Transparent, PageBg.copy(alpha = .45f)
         ))))
+        if (banner != null && poster != null) {
+            AnimePoster(anime, Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = 10.dp)
+                .fillMaxHeight(.69f).aspectRatio(2f / 3f).catalogPoster(anime.id))
+        }
     }
 }
 

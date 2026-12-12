@@ -261,7 +261,7 @@ internal fun AnimeFeedCard(anime: Anime, onClick: () -> Unit, modifier: Modifier
     Row(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceOne)
         .clickable(onClickLabel = "Открыть ${anime.title}", onClick = onClick).padding(10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        AnimePoster(anime, Modifier.width(108.dp))
+        AnimePoster(anime, Modifier.width(108.dp).catalogPoster(anime.id))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val facts = listOfNotNull(anime.year?.toString(), anime.rating?.let { "★ ${"%.1f".format(it / 10.0)}" })
             if (facts.isNotEmpty()) Text(facts.joinToString("   "), color = Accent, fontSize = 12.sp)
@@ -341,7 +341,7 @@ internal fun AnimeCompactCard(anime: Anime, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClickLabel = "Открыть ${anime.title}", onClick = onClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp))
             .background(SurfaceOne)) {
-            AnimePoster(anime, Modifier.fillMaxSize())
+            AnimePoster(anime, Modifier.fillMaxSize().catalogPoster(anime.id))
             if (anime.episodes != null) Text("${anime.episodes} сер.", color = Color.White, fontSize = 10.sp,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
                     .background(Color.Black.copy(alpha = .8f), RoundedCornerShape(4.dp))

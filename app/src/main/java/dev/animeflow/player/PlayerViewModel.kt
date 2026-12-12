@@ -55,7 +55,10 @@ class PlayerViewModel(context: Context, sources: PlaybackSources, private val st
     private var reconnect: Job? = null
     private val monitor = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                onLost(network)
+                return
+            }
             viewModelScope.launch {
                 if (!listening || current == network) return@launch
                 current = network

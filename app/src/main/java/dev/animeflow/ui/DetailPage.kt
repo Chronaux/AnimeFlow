@@ -38,7 +38,8 @@ import dev.animeflow.ui.state.*
 @Composable
 internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel, store: WatchStore,
     onBack: () -> Unit, onPlay: (Anime, ProviderTitle, Episode) -> Unit, onRelated: (Anime) -> Unit) {
-    val state by model.state.collectAsStateWithLifecycle()
+    val observed by model.state.collectAsStateWithLifecycle()
+    val state = observed.takeIf { it.anime?.id == anime.id } ?: DetailState(anime = anime)
     val watch by store.snapshot.collectAsStateWithLifecycle()
     val candidates = state.shows
     val loadingShows = state.loadingShows
@@ -175,7 +176,9 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
             }
             val term = episodeQuery.trim()
             val automatic = ((last.coerceAtLeast(1) - 1) / 50)
-            val chosen = if (group == -2) automatic else group
+            val requestedGroup = if (group == -2) automatic else group
+            val chosen = requestedGroup.takeIf { it < 0 || episodes.any { ep -> (ep.number - 1) / 50 == it } }
+                ?: ((episodes.first().number - 1) / 50)
             val grouped = episodes.size > 80 && term.isEmpty()
             if (grouped) item {
                 EpisodeGroups(episodes, chosen) { group = it }

@@ -110,31 +110,33 @@ fun AnimeFlowApp() {
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             val content = if (mini) Modifier.padding(bottom = 78.dp) else Modifier
-            when (val current = page) {
-                Page.Home -> savedPages.SaveableStateProvider("home") {
-                    val homeModel: CatalogViewModel = viewModel(key = "catalog-home", factory = viewModelFactory {
-                        initializer { CatalogViewModel(createSavedStateHandle(), repo, false, container.metrics) }
-                    })
-                    HomePage(content, homeModel, store, manager,
-                        onOpen = appModel::open,
-                        onCheckUpdates = { updateCheckRequest++ })
+            if (page !is Page.Player) CatalogTransition(page) { current ->
+                when (current) {
+                    Page.Home -> savedPages.SaveableStateProvider("home") {
+                        val homeModel: CatalogViewModel = viewModel(key = "catalog-home", factory = viewModelFactory {
+                            initializer { CatalogViewModel(createSavedStateHandle(), repo, false, container.metrics) }
+                        })
+                        HomePage(content, homeModel, store, manager,
+                            onOpen = appModel::open,
+                            onCheckUpdates = { updateCheckRequest++ })
+                    }
+                    Page.Search -> savedPages.SaveableStateProvider("search") {
+                        val searchModel: CatalogViewModel = viewModel(key = "catalog-search", factory = viewModelFactory {
+                            initializer { CatalogViewModel(createSavedStateHandle(), repo, true, container.metrics) }
+                        })
+                        HomePage(content, searchModel, store, manager,
+                            onOpen = appModel::open,
+                            onCheckUpdates = { updateCheckRequest++ }, searchMode = true,
+                            onBack = { appModel.tab(Page.Home) })
+                    }
+                    Page.Favorites -> savedPages.SaveableStateProvider("library") {
+                        FavoritesPage(content, libraryModel, manager,
+                            onOpen = appModel::open, onBrowse = { appModel.tab(Page.Home) })
+                    }
+                    is Page.Detail -> savedPages.SaveableStateProvider("detail-${current.anime.id}") { DetailPage(content, current.anime, detailModel, store,
+                        onBack = goBack, onPlay = appModel::play, onRelated = appModel::open) }
+                    is Page.Player -> Unit
                 }
-                Page.Search -> savedPages.SaveableStateProvider("search") {
-                    val searchModel: CatalogViewModel = viewModel(key = "catalog-search", factory = viewModelFactory {
-                        initializer { CatalogViewModel(createSavedStateHandle(), repo, true, container.metrics) }
-                    })
-                    HomePage(content, searchModel, store, manager,
-                        onOpen = appModel::open,
-                        onCheckUpdates = { updateCheckRequest++ }, searchMode = true,
-                        onBack = { appModel.tab(Page.Home) })
-                }
-                Page.Favorites -> savedPages.SaveableStateProvider("library") {
-                    FavoritesPage(content, libraryModel, manager,
-                        onOpen = appModel::open, onBrowse = { appModel.tab(Page.Home) })
-                }
-                is Page.Detail -> savedPages.SaveableStateProvider("detail-${current.anime.id}") { DetailPage(content, current.anime, detailModel, store,
-                    onBack = goBack, onPlay = appModel::play, onRelated = appModel::open) }
-                is Page.Player -> Unit
             }
             // Keep the session at a single composition site when changing tabs or collapsing.
             navigation.player?.let { current ->
