@@ -43,7 +43,7 @@ class PlayerViewModel(context: Context, sources: PlaybackSources, private val st
             state.collect { value ->
                 val request = value.request
                 val stream = value.stream
-                if (value.phase == PlaybackPhase.FAILED) engine.stopFailed()
+                if (value.phase == PlaybackPhase.FAILED) { engine.stopFailed() }
                 if (request != null && stream != null && value.phase in listOf(PlaybackPhase.CONNECTING, PlaybackPhase.PLAYING))
                     engine.play(request.anime.id, request.episode.number, stream, value.revision)
             }

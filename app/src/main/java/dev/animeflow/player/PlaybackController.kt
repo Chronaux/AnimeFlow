@@ -28,7 +28,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     private var preload: Job? = null
     private var fullScan: Job? = null
     private var prepared: Episode? = null
-    private var preparedAt = 0L
+    private var prepareAgainAt = 0L
     private var connectedAt = 0L
     private var frameReported = false
     private var countdown: Job? = null
@@ -166,12 +166,17 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
             if (preload?.isActive == true) { preload?.cancel(); prepared = null }
             return
         }
-        if (next == prepared && (preload?.isActive == true || now - preparedAt < 45_000)) return
+        if (next == prepared && (preload?.isActive == true || now < prepareAgainAt)) return
         preload?.cancel()
         prepared = next
-        preparedAt = now
+        prepareAgainAt = now + 15_000L
         preload = scope.launch {
-            try { withTimeoutOrNull(18_000) { sources.prepareNext(request.show, next, state.value.stream) } }
+            try {
+                val current = state.value.stream
+                withTimeoutOrNull(18_000) { sources.prepareNext(request.show, next, current) }
+                ensureActive()
+                prepareAgainAt = now + sources.preparedFor(request.show, next, current)
+            }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { /* Playback can still resolve this episode on demand. */ }
         }

@@ -164,7 +164,7 @@ class KaaSource(
             replies.forEach { page -> if (page == null) complete = false else merge(page.second) }
             publish(collected.values.toList())
         }
-        val rows = collected.values.toList()
+        val rows = distinctThumbnails(collected.values.toList())
         complete = complete && rows.isNotEmpty() && rows.last().number == rows.size
         if (complete) episodesCache[slug] = CacheEntry(System.currentTimeMillis() + 240_000L, rows)
         EpisodeBatch(rows, complete)

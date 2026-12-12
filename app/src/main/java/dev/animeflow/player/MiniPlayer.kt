@@ -21,6 +21,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
 import dev.animeflow.data.Episode
+import dev.animeflow.data.consecutive
 import dev.animeflow.ui.*
 import kotlinx.coroutines.delay
 
@@ -45,7 +46,7 @@ internal fun MiniPlayer(modifier: Modifier, model: PlayerViewModel, state: Playb
         } while (playing)
     }
     val failed = state.phase == PlaybackPhase.FAILED
-    val following = state.episodes.firstOrNull { it.number > episode }
+    val following = state.episodes.consecutive(episode)
     Surface(modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).height(70.dp),
         shape = RoundedCornerShape(14.dp), color = SurfaceTwo, shadowElevation = 6.dp) {
         Box {

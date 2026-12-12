@@ -17,13 +17,13 @@ data class LibraryProfile(
     val shelves: Map<Int, Shelf> = emptyMap(), val ratings: Map<Int, Int> = emptyMap(),
     val searches: List<String> = emptyList(), val blur: Boolean = false,
     val sections: List<HomeSection> = HomeSection.entries.toList(),
-    val hidden: Set<HomeSection> = emptySet(), val grid: Boolean = false
+    val hidden: Set<HomeSection> = emptySet(), val grid: Boolean = false, val skipHints: Boolean = true
 ) {
     fun json() = JSONObject().apply {
         put("shelves", JSONObject().also { obj -> shelves.forEach { (id, value) -> obj.put("$id", value.name) } })
         put("ratings", JSONObject().also { obj -> ratings.forEach { (id, value) -> obj.put("$id", value) } })
         put("searches", JSONArray(searches))
-        put("blur", blur); put("grid", grid)
+        put("blur", blur); put("grid", grid); put("skipHints", skipHints)
         put("sections", JSONArray(sections.map { it.name }))
         put("hidden", JSONArray(hidden.map { it.name }))
     }
@@ -41,7 +41,7 @@ data class LibraryProfile(
                 values("ratings") { o, k -> o.getInt(k).also { require(it in 1..10) } },
                 strings("searches"), data.optBoolean("blur"),
                 (strings("sections").map(HomeSection::valueOf) + HomeSection.entries).distinct(),
-                strings("hidden").map(HomeSection::valueOf).toSet(), data.optBoolean("grid"))
+                strings("hidden").map(HomeSection::valueOf).toSet(), data.optBoolean("grid"), data.optBoolean("skipHints", true))
         }
     }
 }

@@ -46,8 +46,7 @@ class PlayerUiTest {
         folder.mkdirs()
         (if (fullWindow) instrumentation.uiAutomation.takeScreenshot() else compose.onRoot().captureToImage().asAndroidBitmap()).let { bitmap ->
             File(folder,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
-            dev.animeflow.ui.reviewPreview(name, bitmap)
-        bitmap.recycle()
+            bitmap.recycle()
         }
     }
 
@@ -166,6 +165,8 @@ class PlayerUiTest {
         val store = app.container.store
         runBlocking { store.awaitReady() }
         store.save(anime.id,1,0)
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val frameTime = java.util.concurrent.atomic.AtomicLong(-1)
         val ready = AtomicBoolean(false)
         val firstFrame = AtomicBoolean(false)
         val failure = AtomicReference<String?>(null)
@@ -173,13 +174,19 @@ class PlayerUiTest {
             Column(Modifier.fillMaxSize().statusBarsPadding()) {
                 EmbeddedPlayer(candidate,anime.id,1,store,listOf(candidate),onSelectServer={},
                     onStreamFailed={_,reason->failure.set(reason)},fullscreen=false,onToggleFullscreen={},
-                    title=anime.title,onBack={},onReady={ready.set(true)},onFirstFrame={firstFrame.set(true)})
+                    title=anime.title,onBack={},onReady={ready.set(true)},onFirstFrame={
+                        frameTime.compareAndSet(-1, android.os.SystemClock.elapsedRealtime() - startedAt)
+                        firstFrame.set(true)
+                    })
             }
         } }
         compose.waitUntil(timeoutMillis=45_000) { failure.get()!=null || (ready.get() && firstFrame.get() && store.position(anime.id,1)>1000) }
         assertNull("Playback error",failure.get())
         assertTrue(ready.get())
         assertTrue("Video must render a real frame",firstFrame.get())
+        InstrumentationRegistry.getInstrumentation().sendStatus(2, android.os.Bundle().apply {
+            putString("render_ms", frameTime.get().toString())
+        })
         compose.onAllNodesWithText("English",substring=true).onFirst().assertExists()
         assertTrue("Playback position must advance",store.position(anime.id,1)>1000)
         // A first frame and a saved position do not imply that the controls have auto-hidden.
@@ -251,5 +258,30 @@ class PlayerUiTest {
         } }
         compose.onNodeWithTag("player-gesture-surface").performTouchInput { swipeRight() }
         compose.runOnIdle { assertTrue(seeks.single() in 1_000L..120_000L) }
+    }
+
+    @Test fun miniPlayerNeverOffersAGapAndCanExpandAndClose() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as dev.animeflow.AnimeFlowApplication
+        val container = app.container
+        runBlocking { container.store.awaitReady() }
+        var expanded = false
+        var closed = false
+        val provider = androidx.lifecycle.ViewModelStore()
+        val model = compose.runOnUiThread {
+            androidx.lifecycle.ViewModelProvider(provider, object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                    PlayerViewModel(app, container.sources, container.store, container.metrics) as T
+            })[PlayerViewModel::class.java]
+        }
+        val state = PlaybackState(ended = true, episodes = listOf(Episode(1,"a",""), Episode(3,"c","")))
+        compose.setContent { TestScene {
+            MiniPlayer(Modifier.statusBarsPadding(), model, state, "Offline", 1,
+                { expanded = true }, { closed = true }, { error("Missing episode") })
+        } }
+        compose.onNodeWithContentDescription("Следующая серия").assertDoesNotExist()
+        compose.onNodeWithText("Offline").performClick()
+        compose.onNodeWithContentDescription("Закрыть плеер").performClick()
+        compose.runOnIdle { assertTrue(expanded && closed); provider.clear() }
     }
 }

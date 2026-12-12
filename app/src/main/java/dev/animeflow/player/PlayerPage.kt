@@ -77,12 +77,9 @@ fun PlayerPage(
     val playbackEnded = state.ended
     val nextCountdown = state.nextCountdown
     val episodeList = state.episodes
-    val finished = remember(episodeList, anime.id, watch.progress) {
-        episodeList.mapNotNull { ep -> ep.number.takeIf { watch.progress[anime.id to it]?.completed == true } }.toSet()
-    }
     val loadingEpisodes = state.loadingEpisodes
     val episodeError = state.episodeError
-    val followingEpisode = episodeList.firstOrNull { it.number == episode.number + 1 }
+    val followingEpisode = episodeList.consecutive(episode.number)
     LaunchedEffect(state.pendingEpisode) {
         model.controller.consumeNext()?.let(onEpisodeChange)
     }
@@ -151,7 +148,7 @@ fun PlayerPage(
             }
             stream != null -> EmbeddedPlayer(
                 stream!!, anime.id, episode.number, store,
-                malId = anime.malId, availableServers = servers, onScanAll = model.controller::scanAll, scanningAll = state.scanningAll,
+                malId = anime.malId.takeIf { watch.profile.skipHints }, availableServers = servers, onScanAll = model.controller::scanAll, scanningAll = state.scanningAll,
                 onSelectServer = model.controller::select,
                 onStreamFailed = { _, _ -> },
                 fullscreen = fullscreen, onToggleFullscreen = { fullscreen = !fullscreen },
@@ -162,7 +159,7 @@ fun PlayerPage(
                  onCancelAutoNext = model.controller::cancelNext, onReplay = model.controller::replay,
                  onPlayNextNow = { followingEpisode?.let(onEpisodeChange) },
                 onPreviousEpisode = episodeList.lastOrNull { it.number == episode.number - 1 }?.let { previous -> { onEpisodeChange(previous) } },
-                onNextEpisode = episodeList.firstOrNull { it.number == episode.number + 1 }?.let { next -> { onEpisodeChange(next) } }
+                onNextEpisode = followingEpisode?.let { next -> { onEpisodeChange(next) } }
             )
         }
 
@@ -177,24 +174,22 @@ fun PlayerPage(
         if (!fullscreen) PlayerEpisodes(
             title = anime.title, current = episode, episodes = episodeList,
             loading = loadingEpisodes, error = episodeError,
-            positions = remember(episodeList, anime.id, watch.progress) {
-                episodeList.associate { it.number to (watch.progress[anime.id to it.number]?.positionMs ?: 0L) }
-            },
+            progress = watch.progress,
             onSelect = onEpisodeChange,
             onRetry = model.controller::loadEpisodes,
             modifier = Modifier.fillMaxWidth().weight(1f), synopsis = anime.synopsis,
             favorite = favorite, onFavorite = { store.toggleFavorite(anime.id) },
-            anime = anime, blur = watch.profile.blur, completed = finished,
+            anime = anime, blur = watch.profile.blur,
             autoNext = autoNext, onAutoNextChange = model::autoNext
         )
     }
     if (episodeSheet) ModalBottomSheet(onDismissRequest = { episodeSheet = false },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = PageBg) {
         PlayerEpisodes(anime.title, episode, episodeList, loadingEpisodes, episodeError,
-            episodeList.associate { it.number to store.position(anime.id, it.number) },
+            watch.progress,
             onSelect = { episodeSheet = false; if (it.number != episode.number) onEpisodeChange(it) },
             onRetry = model.controller::loadEpisodes, modifier = Modifier.fillMaxWidth().weight(1f),
-            anime = anime, blur = watch.profile.blur, completed = finished)
+            anime = anime, blur = watch.profile.blur)
     }
     if (serverSheet) ModalBottomSheet(onDismissRequest = { serverSheet = false }, containerColor = SurfaceOne) {
         Text("Источники просмотра", Modifier.padding(20.dp), fontSize = 20.sp)
@@ -628,6 +623,9 @@ internal fun EmbeddedPlayer(
                         leadingIcon = { Icon(Icons.Default.Speed, null) },
                         onClick = { settingsSection = "speed" }
                     )
+                    DropdownMenuItem(text = { Text("Подсказки AniSkip") },
+                        trailingIcon = { Switch(store.snapshot.value.profile.skipHints, onCheckedChange = null) },
+                        onClick = { store.profile { it.copy(skipHints = !it.skipHints) }; settingsMenu = false })
                     DropdownMenuItem(text = { Text("Заблокировать управление") },
                         leadingIcon = { Icon(Icons.Default.Lock, null) },
                         onClick = { settingsMenu = false; controlsVisible = false; locked = true })

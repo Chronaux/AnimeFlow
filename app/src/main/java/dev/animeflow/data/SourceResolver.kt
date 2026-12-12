@@ -23,6 +23,7 @@ interface PlaybackSources {
     suspend fun refresh(anime: Anime, stream: StreamInfo): List<StreamInfo>
     suspend fun prepareNext(show: ProviderTitle, episode: Episode, current: StreamInfo?) = preload(show, episode)
     suspend fun preload(show: ProviderTitle, episode: Episode)
+    fun preparedFor(show: ProviderTitle, episode: Episode, current: StreamInfo?): Long = 45_000L
     fun report(stream: StreamInfo, startupMs: Long? = null, stall: Boolean = false) {}
     fun score(stream: StreamInfo): Double = 0.0
     fun reject(stream: StreamInfo)
@@ -273,6 +274,18 @@ class SourceResolver(
         provider(owner.title).invalidate(anime.id)
         return streams(owner.title, owner.episode)
     }
+    override fun preparedFor(show: ProviderTitle, episode: Episode, current: StreamInfo?): Long {
+        val preferred = current?.owner?.title
+        val primary = fresh(episodeCache[preferred?.let(::titleKey) ?: titleKey(show)])
+            ?.firstOrNull { it.number == episode.number }
+        val candidates = buildList {
+            if (preferred != null && primary != null) add(streamKey(preferred, primary))
+            add(streamKey(show, episode))
+        }
+        val until = candidates.firstNotNullOfOrNull { key -> verifiedCache[key]?.takeIf { it.data.isNotEmpty() }?.until }
+        return until?.let { (it - now()).coerceIn(8_000L, 45_000L) } ?: 15_000L
+    }
+
     override suspend fun prepareNext(show: ProviderTitle, episode: Episode, current: StreamInfo?) {
         val preferred = current?.owner?.title
         if (preferred != null && titleKey(preferred) != titleKey(show)) {

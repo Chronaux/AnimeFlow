@@ -18,6 +18,15 @@ internal fun episodeImages(rows: JSONArray): Map<Int, String> = buildMap {
     }
 }
 
+/** A title-wide image repeated on multiple episodes must not hide an episode-specific frame. */
+internal fun distinctThumbnails(rows: List<Episode>): List<Episode> {
+    val duplicates = rows.asSequence().map { it.thumbnail }.filter { it.isNotBlank() }
+        .groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+    return if (duplicates.isEmpty()) rows else rows.map {
+        if (it.thumbnail in duplicates) it.copy(thumbnail = "") else it
+    }
+}
+
 internal object EpisodeArt {
     private data class Entry(val until: Long, val images: Map<Int, String>)
     @Volatile var directory: java.io.File? = null

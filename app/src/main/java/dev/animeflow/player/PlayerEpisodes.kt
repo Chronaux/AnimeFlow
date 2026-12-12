@@ -34,6 +34,7 @@ import coil3.compose.AsyncImage
 import dev.animeflow.data.Anime
 import dev.animeflow.data.EpisodeArt
 import dev.animeflow.data.Episode
+import dev.animeflow.data.consecutive
 import dev.animeflow.ui.*
 
 internal fun filterPlayerEpisodes(episodes: List<Episode>, query: String): List<Episode> {
@@ -47,10 +48,10 @@ internal fun filterPlayerEpisodes(episodes: List<Episode>, query: String): List<
 @Composable
 internal fun PlayerEpisodes(
     title: String, current: Episode, episodes: List<Episode>, loading: Boolean, error: String?,
-    positions: Map<Int, Long>, onSelect: (Episode) -> Unit, onRetry: () -> Unit,
+    progress: Map<Pair<Int, Int>, dev.animeflow.data.local.ProgressEntity>, onSelect: (Episode) -> Unit, onRetry: () -> Unit,
     modifier: Modifier = Modifier, synopsis: String = "", favorite: Boolean = false,
     onFavorite: (() -> Unit)? = null,
-    completed: Set<Int> = emptySet(), autoNext: Boolean = true,
+    autoNext: Boolean = true,
     onAutoNextChange: ((Boolean) -> Unit)? = null,
     anime: Anime? = null, blur: Boolean = false
 ) {
@@ -119,7 +120,7 @@ internal fun PlayerEpisodes(
                         }
                     }) { Text("К текущей", color = Color.White, fontSize = 12.sp) }
                     val previous = episodes.lastOrNull { it.number == current.number - 1 }
-                    val next = episodes.firstOrNull { it.number == current.number + 1 }
+                    val next = episodes.consecutive(current.number)
                     IconButton(onClick = { previous?.let(select) }, enabled = previous != null) {
                         Icon(Icons.Default.SkipPrevious, "Предыдущая серия")
                     }
@@ -153,8 +154,9 @@ internal fun PlayerEpisodes(
                 color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp))
         }
         itemsIndexed(filtered, key = { _, episode -> "episode:${episode.slug}" }) { _, episode ->
-            EpisodeRow(episode, episode.number == current.number, positions[episode.number] ?: 0L,
-                select, episode.number in completed, images[episode.number], anime, blur = blur)
+            val saved = anime?.let { progress[it.id to episode.number] }
+            EpisodeRow(episode, episode.number == current.number, saved?.positionMs ?: 0L,
+                select, saved?.completed == true, images[episode.number], anime, blur = blur)
         }
     }
 }

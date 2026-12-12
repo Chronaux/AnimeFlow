@@ -23,7 +23,6 @@ class AppNavigationTest {
         dir.mkdirs()
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         File(dir,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
-        dev.animeflow.ui.reviewPreview(name, bitmap)
         bitmap.recycle()
     }
 
@@ -61,4 +60,25 @@ class AppNavigationTest {
         compose.onNodeWithText("История пока пуста").assertExists()
     }
 
+
+    @Test fun searchSurvivesLandscapeAndBack() {
+        compose.waitUntil(timeoutMillis = 15_000) { compose.onAllNodesWithText("Поиск").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Поиск").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("Monster")
+        val activity = compose.activity
+        val previous = activity.requestedOrientation
+        try {
+            compose.runOnIdle { activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+            compose.waitUntil(timeoutMillis = 10_000) {
+                activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            }
+            compose.onNode(hasSetTextAction()).assertTextContains("Monster")
+        } finally {
+            compose.runOnIdle { activity.requestedOrientation = previous }
+        }
+        compose.waitUntil(timeoutMillis = 10_000) {
+            activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+        }
+        compose.onNode(hasSetTextAction()).assertTextContains("Monster")
+    }
 }

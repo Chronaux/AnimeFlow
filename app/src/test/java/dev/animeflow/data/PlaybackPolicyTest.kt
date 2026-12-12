@@ -64,4 +64,10 @@ class PlaybackPolicyTest {
         health.played("p", 650)
         assertTrue(health.score("p") > 0)
     }
+
+    @Test fun repeatedArtworkCannotMaskIndividualFrames() {
+        val episodes = listOf(Episode(1,"a","", thumbnail="same"), Episode(2,"b","",thumbnail="same"),
+            Episode(3,"c","",thumbnail="unique"))
+        assertEquals(listOf("","","unique"), distinctThumbnails(episodes).map { it.thumbnail })
+    }
 }
