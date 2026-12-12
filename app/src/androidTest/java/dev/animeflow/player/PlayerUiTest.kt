@@ -46,7 +46,8 @@ class PlayerUiTest {
         folder.mkdirs()
         (if (fullWindow) instrumentation.uiAutomation.takeScreenshot() else compose.onRoot().captureToImage().asAndroidBitmap()).let { bitmap ->
             File(folder,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
-            bitmap.recycle()
+            dev.animeflow.ui.reviewPreview(name, bitmap)
+        bitmap.recycle()
         }
     }
 

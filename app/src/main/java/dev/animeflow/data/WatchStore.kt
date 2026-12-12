@@ -15,10 +15,11 @@ import kotlinx.coroutines.flow.*
 data class WatchSnapshot(
     val anime: Map<Int, Anime> = emptyMap(),
     val library: Map<Int, LibraryEntity> = emptyMap(),
-    val progress: PersistentMap<Pair<Int, Int>, ProgressEntity> = persistentMapOf()
+    val progress: PersistentMap<Pair<Int, Int>, ProgressEntity> = persistentMapOf(),
+    val profile: LibraryProfile = LibraryProfile()
 )
 
-private data class PlayerSettings(
+internal data class PlayerSettings(
     val speed: Float = 1f, val subtitles: String = "en", val audio: String = "ja",
     val quality: Int = 0, val subtitleSize: Int = 100, val autoNext: Boolean = true
 ) {
@@ -113,7 +114,8 @@ class WatchStore(
         playerSettings = PlayerSettings.read(settings.data.first())
         mutableSnapshot.value = WatchSnapshot(
             dao.anime().mapNotNull { row -> AnimeJson.decode(row.payload)?.let { row.id to it } }.toMap(),
-            dao.library().associateBy { it.animeId }, dao.progress().associateBy { it.animeId to it.episode }.toPersistentMap())
+            dao.library().associateBy { it.animeId }, dao.progress().associateBy { it.animeId to it.episode }.toPersistentMap(),
+            dao.meta("profile_v1")?.let { LibraryProfile.read(org.json.JSONObject(it)) } ?: LibraryProfile())
     }
 
     suspend fun awaitReady() { ready.first { it } }
@@ -172,7 +174,7 @@ class WatchStore(
         val merged = if (old == null) anime else anime.copy(
             synopsis = anime.synopsis.ifBlank { old.synopsis }, status = anime.status.ifBlank { old.status },
             format = anime.format.ifBlank { old.format }, durationMinutes = anime.durationMinutes ?: old.durationMinutes,
-            studios = anime.studios.ifEmpty { old.studios })
+            studios = anime.studios.ifEmpty { old.studios }, ratingsCount = anime.ratingsCount ?: old.ratingsCount)
         if (merged == old) return
         mutableSnapshot.update { it.copy(anime = it.anime + (anime.id to merged)) }
         enqueue { dao.putAnime(AnimeEntity(anime.id, AnimeJson.encode(merged))) }
@@ -185,8 +187,63 @@ class WatchStore(
         putLibrary(row)
         enqueue { dao.putLibrary(row) }
     }
+    fun profile(change: (LibraryProfile) -> LibraryProfile) {
+        val old = snapshot.value.profile
+        val updated = change(old)
+        if (old == updated) return
+        mutableSnapshot.update { it.copy(profile = updated) }
+        enqueue { dao.putMeta(StoreMeta("profile_v1", updated.json().toString())) }
+    }
+    fun search(query: String) {
+        val q = query.trim().take(100)
+        if (q.isNotEmpty()) profile { p -> p.copy(searches = (listOf(q) + p.searches.filterNot { it.equals(q, true) }).take(12)) }
+    }
+    fun setCompleted(id: Int, number: Int, completed: Boolean) {
+        val row = ProgressEntity(id, number, 0, completed)
+        mutableSnapshot.update { it.copy(progress = it.progress.put(id to number, row)) }
+        enqueue { dao.putProgress(row) }
+    }
+    suspend fun exportJson() = withContext(Dispatchers.IO) {
+        awaitReady()
+        LibraryArchive(snapshot.value, playerSettings).encode().toByteArray().also { require(it.size <= LibraryArchive.LIMIT) }
+    }
+
+    /** Merge on the UI dispatcher like ordinary edits. Existing local progress wins.
+     * Serialize the transaction behind earlier writes, and ahead of all later user edits. */
+    suspend fun importJson(json: String) {
+        val archive = withContext(Dispatchers.Default) { LibraryArchive.decode(json) }
+        awaitReady()
+        withContext(Dispatchers.Main.immediate) {
+            val current = snapshot.value
+            val incoming = archive.snapshot
+            val additions = incoming.progress.filterKeys { it !in current.progress }
+            val cards = incoming.anime.filterKeys { it !in current.anime }
+            val library = incoming.library.mapValues { (id, row) ->
+                val old = current.library[id] ?: return@mapValues row
+                (if (old.watchedAt > 0 || old.lastEpisode > 0) old else row).copy(favorite = row.favorite || old.favorite)
+            }
+            val merged = incoming.profile.copy(shelves = incoming.profile.shelves + current.profile.shelves,
+                ratings = incoming.profile.ratings + current.profile.ratings,
+                searches = (current.profile.searches + incoming.profile.searches).distinct().take(12))
+            mutableSnapshot.value = current.copy(anime = current.anime + cards, library = current.library + library,
+                progress = current.progress.putAll(additions), profile = merged)
+            enqueue {
+                database.withTransaction {
+                    cards.values.forEach { dao.putAnime(AnimeEntity(it.id, AnimeJson.encode(it))) }
+                    library.values.forEach { dao.putLibrary(it) }
+                    additions.values.forEach { dao.putProgress(it) }
+                    dao.putMeta(StoreMeta("profile_v1", merged.json().toString()))
+                }
+            }
+            updateSettings { archive.settings }
+        }
+        flush()
+    }
+
     fun recordWatch(anime: Anime) {
         cacheAnime(anime)
+        if (snapshot.value.profile.shelves[anime.id] in listOf(Shelf.PLANNED, Shelf.PAUSED, Shelf.DROPPED))
+            profile { it.copy(shelves = it.shelves - anime.id) }
         val row = library(anime.id).copy(watchedAt = System.currentTimeMillis())
         putLibrary(row); enqueue { dao.putLibrary(row) }
     }

@@ -16,6 +16,15 @@ class SourceAvailabilityTest {
         dir.mkdirs()
         val report = File(dir, "availability.txt")
         report.writeText("AniList ID | elapsed ms | verified provider | response ms | English subtitles\n")
+        val media = withTimeoutOrNull(9000L) {
+            try {
+                val repo = AniListRepository()
+                val card = repo.byId(154587)
+                "card=${card?.id}, votes=${card?.ratingsCount}, related=${repo.related(154587).size}"
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { "unavailable" }
+        }
+        report.appendText("AniList detail test = $media\n")
         val skips = withTimeoutOrNull(6000L) {
             try {
                 Http.jsonGet("https://api.aniskip.com/v2/skip-times/52991/2?types=op&types=ed&types=recap&episodeLength=0")

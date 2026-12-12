@@ -56,6 +56,17 @@ fun AnimeFlowApp() {
     val repo = container.catalog
     val resolver = container.sources
     val manager = container.discovery
+    LaunchedEffect(page, mini) {
+        if (page == Page.Home && !mini) {
+            kotlinx.coroutines.delay(750)
+            val snapshot = store.snapshot.value
+            val ids = (store.recentIds() + store.favorites()).distinct()
+                .filter { snapshot.anime[it]?.status != "FINISHED" }.take(50)
+            try { repo.byIds(ids).forEach(store::cacheAnime) }
+            catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (_: Exception) { /* Keep saved cards offline. */ }
+        }
+    }
     val libraryModel: LibraryViewModel = viewModel(factory = viewModelFactory {
         initializer { LibraryViewModel(createSavedStateHandle(), repo, store) }
     })
@@ -122,7 +133,7 @@ fun AnimeFlowApp() {
                         onOpen = appModel::open, onBrowse = { appModel.tab(Page.Home) })
                 }
                 is Page.Detail -> savedPages.SaveableStateProvider("detail-${current.anime.id}") { DetailPage(content, current.anime, detailModel, store,
-                    onBack = goBack, onPlay = appModel::play) }
+                    onBack = goBack, onPlay = appModel::play, onRelated = appModel::open) }
                 is Page.Player -> Unit
             }
             // Keep the session at a single composition site when changing tabs or collapsing.

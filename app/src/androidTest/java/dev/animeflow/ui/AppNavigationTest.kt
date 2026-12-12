@@ -23,6 +23,7 @@ class AppNavigationTest {
         dir.mkdirs()
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         File(dir,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
+        dev.animeflow.ui.reviewPreview(name, bitmap)
         bitmap.recycle()
     }
 
@@ -40,6 +41,9 @@ class AppNavigationTest {
         compose.onNodeWithText("История").performClick()
         compose.onNodeWithText("История пока пуста").assertExists()
         screenshot("app-library")
+        compose.onNodeWithContentDescription("Данные и настройки").performClick()
+        compose.onNodeWithText("Разделы главной").assertExists()
+        compose.onNodeWithText("Готово").performClick()
         compose.onNodeWithText("Главная").performClick()
         compose.onNodeWithText("AnimeFlow").assertExists()
     }

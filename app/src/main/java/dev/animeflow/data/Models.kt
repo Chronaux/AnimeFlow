@@ -16,7 +16,8 @@ data class Anime(
     val status: String = "",
     val format: String = "",
     val durationMinutes: Int? = null,
-    val studios: List<String> = emptyList()
+    val studios: List<String> = emptyList(),
+    val airingEpisode: Int? = null, val airingAt: Long? = null, val ratingsCount: Int? = null
 )
 
 data class ProviderTitle(val slug: String, val title: String, val originalTitle: String, val year: Int?, val score: Int, val provider: String = "kaa", val latencyMs: Long? = null, val hasEnglishSubs: Boolean = false,

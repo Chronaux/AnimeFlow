@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -50,7 +51,7 @@ internal fun PlayerEpisodes(
     onFavorite: (() -> Unit)? = null,
     completed: Set<Int> = emptySet(), autoNext: Boolean = true,
     onAutoNextChange: ((Boolean) -> Unit)? = null,
-    anime: Anime? = null
+    anime: Anime? = null, blur: Boolean = false
 ) {
     val images = rememberEpisodeImages(anime?.id, episodes.isNotEmpty())
     var query by rememberSaveable(title) { mutableStateOf("") }
@@ -107,7 +108,7 @@ internal fun PlayerEpisodes(
                             listState.animateScrollToItem((if (showEpisodeSearch) 2 else 1) + episodes.indexOfFirst { it.number == current.number })
                         }
                     }) { Text("К текущей", color = Color.White, fontSize = 12.sp) }
-                    val previous = episodes.lastOrNull { it.number < current.number }
+                    val previous = episodes.lastOrNull { it.number == current.number - 1 }
                     val next = episodes.firstOrNull { it.number == current.number + 1 }
                     IconButton(onClick = { previous?.let(select) }, enabled = previous != null) {
                         Icon(Icons.Default.SkipPrevious, "Предыдущая серия")
@@ -143,21 +144,27 @@ internal fun PlayerEpisodes(
         }
         itemsIndexed(filtered, key = { _, episode -> "episode:${episode.slug}" }) { _, episode ->
             EpisodeRow(episode, episode.number == current.number, positions[episode.number] ?: 0L,
-                select, episode.number in completed, images[episode.number], anime)
+                select, episode.number in completed, images[episode.number], anime, blur = blur)
         }
     }
 }
 
 @Composable
 internal fun EpisodeRow(episode: Episode, active: Boolean, position: Long, onSelect: (Episode) -> Unit,
-    completed: Boolean = false, preview: String? = null, anime: Anime? = null) {
+    completed: Boolean = false, preview: String? = null, anime: Anime? = null,
+    blur: Boolean = false, onToggle: (() -> Unit)? = null) {
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                 .background(if (active) SurfaceOne else Color.Transparent)
                 .clickable(enabled = !active, onClickLabel = "Смотреть серию ${episode.number}") { onSelect(episode) }
                 .padding(vertical = 9.dp, horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.width(112.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)).background(SurfaceTwo)) {
-                    EpisodeImage(episode, preview, anime, active)
+                    if (blur && !completed && !active) {
+                        if (android.os.Build.VERSION.SDK_INT >= 31) Box(Modifier.fillMaxSize().blur(14.dp)) {
+                            EpisodeImage(episode, preview, anime, active)
+                        }
+                        Icon(Icons.Default.VisibilityOff, "Превью скрыто", Modifier.align(Alignment.Center))
+                    } else EpisodeImage(episode, preview, anime, active)
                     val durationMs = episode.durationSeconds?.takeIf { it > 0 }?.times(1000L)
                         ?: episode.durationMinutes?.takeIf { it > 0 }?.times(60_000L)
                     if (!completed && position > 0 && durationMs != null) {
@@ -182,6 +189,10 @@ internal fun EpisodeRow(episode: Episode, active: Boolean, position: Long, onSel
                     }
                 }
                 if (active) Icon(Icons.Default.Equalizer, null, tint = Accent, modifier = Modifier.size(18.dp))
+                else if (onToggle != null) IconButton(onClick = onToggle) {
+                    Icon(if (completed) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                        if (completed) "Снять отметку" else "Отметить просмотренной", tint = if (completed) Accent else Muted)
+                }
                 else if (completed) Icon(Icons.Default.CheckCircle, "Просмотрено", tint = Accent, modifier = Modifier.size(18.dp))
             }
 }

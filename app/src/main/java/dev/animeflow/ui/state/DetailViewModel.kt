@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.*
 
 data class DetailState(val anime: Anime? = null, val shows: List<ProviderTitle> = emptyList(),
     val loadingShows: Boolean = true, val sourceError: String? = null,
+    val related: List<Pair<String, Anime>> = emptyList(),
     val selected: ProviderTitle? = null, val episodes: List<Episode> = emptyList(),
     val loadingEpisodes: Boolean = false, val episodeError: String? = null, val detailsError: Boolean = false)
 
@@ -66,7 +67,7 @@ class DetailViewModel(private val saved: SavedStateHandle, private val repo: Ani
             try {
                 val fresh = repo.byId(anime.id)
                 fresh?.let(store::cacheAnime)
-                mutableState.update { it.copy(anime = fresh ?: it.anime, detailsError = false) }
+                mutableState.update { it.copy(anime = fresh ?: it.anime, related = repo.related(anime.id), detailsError = false) }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { mutableState.update { it.copy(detailsError = true) } }
         }

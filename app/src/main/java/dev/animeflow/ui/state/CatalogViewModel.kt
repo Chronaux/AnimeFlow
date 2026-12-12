@@ -14,8 +14,12 @@ data class CatalogFilters(val query: String = "", val sort: String = "Тренд
     val statusLabel: String = "Любой статус") {
     val genre get() = genreLabel.takeUnless { it == "Все жанры" }
     val year get() = yearLabel.toIntOrNull()
-    val status get() = when (statusLabel) {
+    val status get() = when (sort) {
+        "В этом сезоне" -> "THIS_SEASON"
+        "Недавно завершились" -> "RECENT"
+        else -> when (statusLabel) {
         "Выходит" -> "RELEASING"; "Завершено" -> "FINISHED"; "Ожидается" -> "NOT_YET_RELEASED"; else -> null
+        }
     }
     val popular get() = sort == "Популярное"
 }
@@ -66,7 +70,7 @@ class CatalogViewModel(private val saved: SavedStateHandle, private val repo: An
             } catch (cancel: CancellationException) { throw cancel }
             catch (e: Exception) {
                 mutableState.update { it.copy(pending = false, error = if (it.anime.isEmpty())
-                    "Каталог недоступен: ${e.message}" else "Сохранённый каталог · обновление недоступно") }
+                    "Каталог недоступен. Проверьте соединение" else "Сохранённый каталог · обновление недоступно") }
             }
         }
     }

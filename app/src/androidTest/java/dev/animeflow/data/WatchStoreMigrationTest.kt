@@ -56,6 +56,12 @@ class WatchStoreMigrationTest {
                 assertEquals(1.25f, store.playbackSpeed(), .001f)
                 assertEquals("en", store.subtitleLanguage())
                 assertEquals("Saved synopsis", store.cachedAnime(701)?.synopsis)
+                val copy = store.exportJson().toString(Charsets.UTF_8)
+                store.save(701, 3, 150_000)
+                store.setPlaybackSpeed(2f)
+                store.importJson(copy)
+                assertEquals(150_000L, store.position(701, 3))
+                assertEquals(1.25f, store.playbackSpeed(), .001f)
                 assertTrue("Legacy recovery data must remain intact", prefs.getBoolean("fav_701", false))
             } finally {
                 store.shutdown()

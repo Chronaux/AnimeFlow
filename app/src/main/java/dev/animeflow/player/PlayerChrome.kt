@@ -3,7 +3,8 @@ package dev.animeflow.player
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.*
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -213,7 +214,9 @@ internal fun PlayerChrome(
 internal fun PlayerGestureSurface(canSeek: Boolean, onTap: () -> Unit, onSkip: (Long) -> Unit,
     onHoldSpeed: (Boolean) -> Unit, modifier: Modifier = Modifier,
     fullscreen: Boolean = false, onSwipeDown: (() -> Unit)? = null, onSwipeUp: (() -> Unit)? = null,
-    onLevel: ((Boolean, Float) -> Float)? = null) {
+    onLevel: ((Boolean, Float) -> Float)? = null, onZoom: ((Boolean) -> Unit)? = null) {
+    val zoom by rememberUpdatedState(onZoom)
+    var dragSeconds by remember { mutableIntStateOf(0) }
     var feedback by remember { mutableIntStateOf(0) }
     var feedbackVersion by remember { mutableIntStateOf(0) }
     var held by remember { mutableStateOf(false) }
@@ -232,6 +235,37 @@ internal fun PlayerGestureSurface(canSeek: Boolean, onTap: () -> Unit, onSkip: (
         if (canSeek) customActions = listOf(
             CustomAccessibilityAction("Назад на 10 секунд") { skip(-10_000); true },
             CustomAccessibilityAction("Вперёд на 10 секунд") { skip(10_000); true })
+    }.pointerInput(fullscreen, canSeek) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var scale = 1f
+            var pinch = false
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.changes.count { it.pressed } > 1 && zoom != null) {
+                    pinch = true
+                    scale *= event.calculateZoom()
+                    if (scale > 1.14f || scale < .88f) zoom?.invoke(scale > 1f)
+                }
+                if (pinch) event.changes.forEach { it.consume() }
+            } while (event.changes.any { it.pressed })
+        }
+    }.pointerInput(canSeek) {
+        if (canSeek) {
+            var dx = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { dx = 0f },
+                onDragCancel = { dragSeconds = 0 },
+                onDragEnd = {
+                    if (dragSeconds != 0) skip(dragSeconds * 1000L)
+                    dragSeconds = 0
+                }
+            ) { change, delta ->
+                change.consume()
+                dx += delta
+                dragSeconds = (dx * 120f / size.width.coerceAtLeast(1)).toInt().coerceIn(-120, 120)
+            }
+        }
     }.pointerInput(fullscreen) {
         var side: Boolean? = null
         var distance = 0f
@@ -271,6 +305,9 @@ internal fun PlayerGestureSurface(canSeek: Boolean, onTap: () -> Unit, onSkip: (
             try { tryAwaitRelease() } finally { if (held) { held = false; hold(false) } }
         })
     }) {
+        if (dragSeconds != 0) Text((if (dragSeconds > 0) "+" else "") + "$dragSeconds с",
+            modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = .8f), CircleShape)
+                .padding(horizontal = 16.dp, vertical = 10.dp), color = Color.White)
         level?.let { (left, value) ->
             Row(Modifier.align(if (left) Alignment.CenterStart else Alignment.CenterEnd)
                 .padding(horizontal = 24.dp).background(Color.Black.copy(alpha = .75f), CircleShape)

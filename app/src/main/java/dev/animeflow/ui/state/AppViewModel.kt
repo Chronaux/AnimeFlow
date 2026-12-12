@@ -89,10 +89,16 @@ class AppViewModel(private val saved: SavedStateHandle, val container: AppContai
     fun minimize() = navigate(navigation.value.minimize())
     fun expand() = navigate(navigation.value.expand())
     fun dismissMini() = navigate(navigation.value.copy(mini = null))
+    private val previousDetails = ArrayDeque<Anime>()
     fun open(anime: Anime) {
+        val previous = navigation.value.page as? Page.Detail
+        if (previous != null) {
+            if (previousDetails.size >= 12) previousDetails.removeFirst()
+            previousDetails.addLast(previous.anime)
+        } else previousDetails.clear()
         container.store.cacheAnime(anime)
         container.discovery.open(anime)
-        navigate(NavigationState(Page.Detail(anime), navigation.value.page, navigation.value.mini))
+        navigate(NavigationState(Page.Detail(anime), if (previous == null) navigation.value.page else navigation.value.origin, navigation.value.mini))
     }
     fun play(anime: Anime, show: ProviderTitle, episode: Episode) {
         container.discovery.stopScan()
@@ -103,7 +109,7 @@ class AppViewModel(private val saved: SavedStateHandle, val container: AppContai
         val state = navigation.value
         navigate(state.copy(page = when (val page = state.page) {
             is Page.Player -> Page.Detail(page.anime)
-            is Page.Detail -> state.origin
+            is Page.Detail -> previousDetails.removeLastOrNull()?.let { Page.Detail(it) } ?: state.origin
             else -> Page.Home
         }))
     }

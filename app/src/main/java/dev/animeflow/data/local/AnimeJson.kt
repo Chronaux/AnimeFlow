@@ -13,6 +13,7 @@ object AnimeJson {
         put("year", anime.year); put("rating", anime.rating); put("episodes", anime.episodes)
         put("genres", JSONArray(anime.genres)); put("mal", anime.malId)
         put("status", anime.status); put("format", anime.format)
+        put("airing", anime.airingEpisode); put("at", anime.airingAt); put("votes", anime.ratingsCount)
         put("duration", anime.durationMinutes); put("studios", JSONArray(anime.studios))
     }.toString()
 
@@ -28,6 +29,6 @@ object AnimeJson {
             row.optString("synopsis"), row.optString("cover"), row.optString("banner"),
             positive("year"), positive("rating"), positive("episodes"), strings("genres"),
             positive("mal"), row.optString("status"), row.optString("format"),
-            positive("duration"), strings("studios"))
+            positive("duration"), strings("studios"), positive("airing"), row.optLong("at").takeIf { it > 0 }, positive("votes"))
     }.getOrNull()
 }

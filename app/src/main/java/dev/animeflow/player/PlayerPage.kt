@@ -77,6 +77,9 @@ fun PlayerPage(
     val playbackEnded = state.ended
     val nextCountdown = state.nextCountdown
     val episodeList = state.episodes
+    val finished = remember(episodeList, anime.id, watch.progress) {
+        episodeList.mapNotNull { ep -> ep.number.takeIf { watch.progress[anime.id to it]?.completed == true } }.toSet()
+    }
     val loadingEpisodes = state.loadingEpisodes
     val episodeError = state.episodeError
     val followingEpisode = episodeList.firstOrNull { it.number == episode.number + 1 }
@@ -148,7 +151,7 @@ fun PlayerPage(
             }
             stream != null -> EmbeddedPlayer(
                 stream!!, anime.id, episode.number, store,
-                availableServers = servers, onScanAll = model.controller::scanAll, scanningAll = state.scanningAll,
+                malId = anime.malId, availableServers = servers, onScanAll = model.controller::scanAll, scanningAll = state.scanningAll,
                 onSelectServer = model.controller::select,
                 onStreamFailed = { _, _ -> },
                 fullscreen = fullscreen, onToggleFullscreen = { fullscreen = !fullscreen },
@@ -174,12 +177,14 @@ fun PlayerPage(
         if (!fullscreen) PlayerEpisodes(
             title = anime.title, current = episode, episodes = episodeList,
             loading = loadingEpisodes, error = episodeError,
-            positions = episodeList.associate { it.number to (watch.progress[anime.id to it.number]?.positionMs ?: 0L) },
+            positions = remember(episodeList, anime.id, watch.progress) {
+                episodeList.associate { it.number to (watch.progress[anime.id to it.number]?.positionMs ?: 0L) }
+            },
             onSelect = onEpisodeChange,
             onRetry = model.controller::loadEpisodes,
             modifier = Modifier.fillMaxWidth().weight(1f), synopsis = anime.synopsis,
             favorite = favorite, onFavorite = { store.toggleFavorite(anime.id) },
-            anime = anime, completed = episodeList.filter { store.isCompleted(anime.id, it.number) }.map { it.number }.toSet(),
+            anime = anime, blur = watch.profile.blur, completed = finished,
             autoNext = autoNext, onAutoNextChange = model::autoNext
         )
     }
@@ -189,7 +194,7 @@ fun PlayerPage(
             episodeList.associate { it.number to store.position(anime.id, it.number) },
             onSelect = { episodeSheet = false; if (it.number != episode.number) onEpisodeChange(it) },
             onRetry = model.controller::loadEpisodes, modifier = Modifier.fillMaxWidth().weight(1f),
-            anime = anime, completed = episodeList.filter { store.isCompleted(anime.id, it.number) }.map { it.number }.toSet())
+            anime = anime, blur = watch.profile.blur, completed = finished)
     }
     if (serverSheet) ModalBottomSheet(onDismissRequest = { serverSheet = false }, containerColor = SurfaceOne) {
         Text("Источники просмотра", Modifier.padding(20.dp), fontSize = 20.sp)
@@ -330,7 +335,7 @@ internal fun EmbeddedPlayer(
     onFirstFrame: () -> Unit = {},
     onEpisodes: (() -> Unit)? = null, onMinimize: (() -> Unit)? = null, autoNext: Boolean = true, onAutoNextChange: ((Boolean) -> Unit)? = null,
     retainedEngine: Media3PlaybackEngine? = null,
-    onScanAll: (() -> Unit)? = null, scanningAll: Boolean = false
+    onScanAll: (() -> Unit)? = null, scanningAll: Boolean = false, malId: Int? = null
 ) {
     val context = LocalContext.current
     var playbackError by remember(stream.key) { mutableStateOf<String?>(null) }
@@ -363,6 +368,8 @@ internal fun EmbeddedPlayer(
     }
 
     var isPlaying by remember(exo) { mutableStateOf(exo.isPlaying) }
+    var locked by remember(exo, fullscreen) { mutableStateOf(false) }
+    var zoomed by rememberSaveable(animeId) { mutableStateOf(false) }
     var controlsVisible by remember(exo) { mutableStateOf(true) }
     var playbackState by remember(exo) { mutableIntStateOf(exo.playbackState) }
     var playWhenReady by remember(exo) { mutableStateOf(exo.playWhenReady) }
@@ -448,13 +455,17 @@ internal fun EmbeddedPlayer(
         onDispose { exo.removeListener(listener) }
     }
 
+    val intervals by produceState<List<SkipInterval>>(emptyList(), malId, episodeNumber, durationMs / 1000) {
+        value = emptyList()
+        if (malId != null && durationMs > 0) value = SkipTimes.load(malId, episodeNumber, durationMs)
+    }
     LaunchedEffect(exo) {
         while (true) {
             positionMs = exo.currentPosition.coerceAtLeast(0)
             durationMs = exo.duration.coerceAtLeast(0)
             bufferedPositionMs = exo.bufferedPosition.coerceAtLeast(0)
             videoHeight = exo.videoFormat?.height?.coerceAtLeast(0) ?: 0
-            delay(300)
+            delay(if (controlsVisible && isPlaying) 300 else 850)
         }
     }
     LaunchedEffect(isPlaying, playbackState, settingsMenu, scrubbing, controlInteraction) {
@@ -492,13 +503,21 @@ internal fun EmbeddedPlayer(
             modifier = Modifier.fillMaxSize(), onRelease = { it.player = null },
             update = {
                 it.player = exo
+                it.resizeMode = if (zoomed) androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                 it.keepScreenOn = isPlaying
                 // Default-position captions remain above the themed seek controls.
                 it.subtitleView?.setBottomPaddingFraction(if (controlsVisible || settingsMenu) { if (fullscreen) .18f else .32f } else .08f)
                 it.subtitleView?.setFractionalTextSize(.052f * subtitleSize / 100f)
             }
         )
-        PlayerGestureSurface(
+        if (locked) {
+            IconButton(onClick = { locked = false; interact() },
+                modifier = Modifier.align(Alignment.CenterEnd).padding(16.dp).background(Color.Black.copy(alpha = .65f), RoundedCornerShape(28.dp))) {
+                Icon(Icons.Default.LockOpen, "Разблокировать управление", tint = Color.White)
+            }
+        } else PlayerGestureSurface(
+            onZoom = { zoomed = it },
             canSeek = durationMs > 0 && exo.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM),
             fullscreen = fullscreen,
             onSwipeDown = if (fullscreen) onToggleFullscreen else onMinimize,
@@ -523,7 +542,13 @@ internal fun EmbeddedPlayer(
                     exo.setPlaybackSpeed(if (held) 2f else speed)
                 }
             }, modifier = Modifier.fillMaxSize())
-        androidx.compose.animation.AnimatedVisibility(visible = controlsVisible || settingsMenu,
+        if (!locked && !settingsMenu && !controlsVisible) {
+            intervals.firstOrNull { positionMs >= it.start && positionMs < it.end - 500 }?.let { interval ->
+                FilledTonalButton(onClick = { exo.seekTo(interval.end); positionMs = interval.end },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp)) { Text(interval.label) }
+            }
+        }
+        androidx.compose.animation.AnimatedVisibility(visible = !locked && (controlsVisible || settingsMenu),
             modifier = Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
             PlayerChrome(
                 state = PlayerChromeState(positionMs, durationMs,
@@ -603,6 +628,9 @@ internal fun EmbeddedPlayer(
                         leadingIcon = { Icon(Icons.Default.Speed, null) },
                         onClick = { settingsSection = "speed" }
                     )
+                    DropdownMenuItem(text = { Text("Заблокировать управление") },
+                        leadingIcon = { Icon(Icons.Default.Lock, null) },
+                        onClick = { settingsMenu = false; controlsVisible = false; locked = true })
                 } else {
                     DropdownMenuItem(
                         text = { Text("Назад к настройкам") },
