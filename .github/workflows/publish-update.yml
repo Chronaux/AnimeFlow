@@ -86,11 +86,11 @@ jobs:
           test -s "$APK"
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           "$SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose "$APK"
-          DETAILS="$("$SDK_ROOT/build-tools/35.0.0/aapt" dump badging "$APK" | head -n 1)"
+          DETAILS="$("$SDK_ROOT/build-tools/35.0.0/aapt" dump badging "$APK" | sed -n '1p')"
           echo "$DETAILS"
-          PKG="$(printf '%s\n' "$DETAILS" | sed -n "s/.*name='\([^']*\)'.*/\1/p")"
-          VERSION_CODE="$(printf '%s\n' "$DETAILS" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
-          VERSION_NAME="$(printf '%s\n' "$DETAILS" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          PKG="$(printf '%s\n' "$DETAILS" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          VERSION_CODE="$(printf '%s\n' "$DETAILS" | sed -n "s/.*[[:blank:]]versionCode='\([^']*\)'.*/\1/p")"
+          VERSION_NAME="$(printf '%s\n' "$DETAILS" | sed -n "s/.*[[:blank:]]versionName='\([^']*\)'.*/\1/p")"
           test "$PKG" = "dev.animeflow"
           [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]
           [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -101,7 +101,9 @@ jobs:
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload optional signed CI artifact
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: AnimeFlow-signed-release
           path: dist/AnimeFlow-*.apk
