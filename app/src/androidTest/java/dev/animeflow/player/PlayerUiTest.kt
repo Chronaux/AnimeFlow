@@ -22,6 +22,8 @@ import dev.animeflow.data.AniPmSource
 import dev.animeflow.data.WatchStore
 import dev.animeflow.data.StreamRanking
 import dev.animeflow.ui.AnimeFeedCard
+import dev.animeflow.ui.Brand
+import dev.animeflow.ui.FeaturedTitle
 import dev.animeflow.ui.AnimeCompactCard
 import dev.animeflow.ui.AnimeWideArtwork
 import dev.animeflow.ui.CatalogTransition
@@ -204,6 +206,29 @@ class PlayerUiTest {
         compose.onNodeWithText(anime.title).assertExists()
         screenshot("catalog-feed")
         compose.onNodeWithText(anime.title).performClick()
+        compose.runOnIdle { assertTrue(opened) }
+    }
+
+    @Test fun featuredCardSeparatesBookmarkFromDetailsAtLargeFont() {
+        val artwork = "android.resource://dev.animeflow/${dev.animeflow.R.drawable.af_mark}"
+        val anime = Anime(1, "Очень длинное название сериала для проверки переноса слов", "", "", "",
+            "", artwork, 2026, 90, 24, listOf("Adventure", "Comedy"))
+        var opened = false
+        var saved by mutableStateOf(false)
+        compose.setContent { TestScene {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.4f)) {
+                Column(Modifier.width(320.dp).statusBarsPadding()) {
+                    Brand({}, true, {})
+                    FeaturedTitle(anime, saved, { opened = true }, { saved = !saved })
+                }
+            }
+        } }
+        compose.onNodeWithText("AnimeFlow").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Сохранить в избранное").performClick()
+        compose.onNodeWithContentDescription("Убрать из избранного").assertIsDisplayed()
+        compose.runOnIdle { assertFalse(opened) }
+        screenshot("featured-large-font")
+        compose.onNodeWithText(anime.title).assertIsDisplayed().performClick()
         compose.runOnIdle { assertTrue(opened) }
     }
 

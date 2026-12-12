@@ -4,9 +4,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application android:name=".AnimeFlowApplication" android:allowBackup="true" android:label="AnimeFlow"
-        android:icon="@mipmap/ic_launcher" android:supportsRtl="true" android:theme="@style/Theme.AnimeFlow"
+        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:supportsRtl="true" android:theme="@style/Theme.AnimeFlow"
         android:usesCleartextTraffic="false">
-        <activity android:name=".MainActivity" android:exported="true"
+        <activity android:name=".MainActivity" android:theme="@style/Theme.AnimeFlow.Launch" android:exported="true"
             android:configChanges="keyboardHidden|orientation|screenSize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

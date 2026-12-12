@@ -9,9 +9,10 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -54,10 +55,10 @@ internal fun seekFraction(x: Float, width: Float, inset: Float): Float =
 
 @Composable
 internal fun PlayerLoadingIndicator(label: String, modifier: Modifier = Modifier) {
-    Row(modifier.background(Color.Black.copy(alpha = .72f), RoundedCornerShape(16.dp))
+    Row(modifier.background(OnVideo, RadiusMedium)
         .padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, trackColor = Color.White.copy(alpha = .2f), strokeWidth = 2.dp)
+        CircularProgressIndicator(Modifier.size(20.dp), color = Accent, trackColor = Color.White.copy(alpha = .2f), strokeWidth = 2.dp)
         Text(label, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -66,7 +67,7 @@ internal fun PlayerLoadingIndicator(label: String, modifier: Modifier = Modifier
 internal fun PlayerIconButton(icon: ImageVector, description: String, onClick: () -> Unit,
     enabled: Boolean = true, modifier: Modifier = Modifier) {
     IconButton(onClick, enabled = enabled,
-        modifier = modifier.size(48.dp).background(Color.Black.copy(alpha = .26f), CircleShape)) {
+        modifier = modifier.size(48.dp).background(PageBg.copy(alpha = .54f), CircleShape)) {
         Icon(icon, description, Modifier.size(24.dp), tint = if (enabled) Color.White else Color.White.copy(alpha = .3f))
     }
 }
@@ -96,8 +97,9 @@ internal fun PlayerChrome(
     val latestSeek by rememberUpdatedState(onSeek)
     val latestInteraction by rememberUpdatedState(onInteraction)
     val latestScrubbing by rememberUpdatedState(onScrubbing)
-    Box(modifier.displayCutoutPadding().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .6f),
-        Color.Black.copy(alpha = .08f), Color.Black.copy(alpha = .8f))))) {
+    Box(modifier.displayCutoutPadding().background(Brush.verticalGradient(
+        0f to Color.Black.copy(.76f), .22f to Color.Black.copy(.58f), .5f to Color.Black.copy(.08f),
+        .78f to Color.Black.copy(.58f), 1f to Color.Black.copy(.82f)))) {
         Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (!fullscreen && onMinimize != null)
@@ -105,27 +107,27 @@ internal fun PlayerChrome(
             else onBack?.let { PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", it) }
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                 Text(if (title.isBlank()) "Серия $episodeNumber" else title, color = Color.White,
-                    fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (title.isNotBlank()) Text("Серия $episodeNumber", color = Color.White.copy(alpha = .7f), fontSize = 11.sp)
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (title.isNotBlank()) Text("Серия $episodeNumber", color = Accent, fontSize = 11.sp)
             }
-            Row(Modifier.background(Color.Black.copy(alpha = .46f), CircleShape),
+            Row(Modifier.background(OnVideo, CircleShape),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (onAutoNextChange != null) Switch(checked = autoNext,
                     onCheckedChange = { onInteraction(); onAutoNextChange(it) },
                     modifier = Modifier.scale(.76f).semantics { contentDescription = "Автопереход" },
                     thumbContent = { Icon(if (autoNext) Icons.Default.PlayArrow else Icons.Default.Pause,
                         null, Modifier.size(14.dp)) },
-                    colors = SwitchDefaults.colors(checkedTrackColor = Color.White, checkedThumbColor = PageBg,
-                        checkedIconColor = Color.White, uncheckedTrackColor = SurfaceTwo))
+                    colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = PageBg,
+                        checkedIconColor = Accent, uncheckedTrackColor = SurfaceTwo))
                 if (onCaptions != null) IconButton(onClick = { onInteraction(); onCaptions() }) {
-                    Icon(Icons.Default.ClosedCaption, "Субтитры", tint = if (captions) Color.White else Muted)
+                    Icon(Icons.Default.ClosedCaption, "Субтитры", tint = if (captions) Accent else Muted)
                 }
                 settings()
             }
         }
         if (scrubFraction != null) {
             Text(playbackTime(position), color = Color.White, fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = .78f), CircleShape)
+                modifier = Modifier.align(Alignment.Center).background(OnVideo, CircleShape)
                     .padding(horizontal = 24.dp, vertical = 12.dp))
         } else Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (fullscreen) 48.dp else 32.dp)) {
@@ -135,12 +137,12 @@ internal fun PlayerChrome(
                 if (episodeNavigation) onPreviousEpisode != null else seekEnabled)
             IconButton(onClick = { onInteraction(); onPlayPause() },
                 modifier = Modifier.size(if (fullscreen) 72.dp else 60.dp)
-                    .background(Color.Black.copy(alpha = .4f), CircleShape)) {
-                if (state.buffering) CircularProgressIndicator(Modifier.size(34.dp), color = Color.White,
+                    .background(if (state.buffering || state.playing) OnVideo else Accent, CircleShape)) {
+                if (state.buffering) CircularProgressIndicator(Modifier.size(34.dp), color = Accent,
                     trackColor = Color.White.copy(alpha = .2f), strokeWidth = 3.dp)
                 else Icon(if (state.ended) Icons.Default.Replay else if (state.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                     if (state.ended) "Смотреть сначала" else if (state.playing) "Пауза" else "Воспроизвести",
-                    tint = Color.White, modifier = Modifier.size(if (fullscreen) 42.dp else 36.dp))
+                    tint = if (state.playing) Color.White else PageBg, modifier = Modifier.size(if (fullscreen) 42.dp else 36.dp))
             }
             PlayerIconButton(if (episodeNavigation) Icons.Default.SkipNext else Icons.Default.Forward10,
                 if (episodeNavigation) "Следующая серия в плеере" else "Вперёд на 10 секунд",
@@ -155,7 +157,7 @@ internal fun PlayerChrome(
                 if (state.buffering) Text("Буферизация…", color = Color.White.copy(alpha = .8f), fontSize = 11.sp)
                 else {
                     if (fullscreen && onEpisodes != null) TextButton(onClick = { onInteraction(); onEpisodes() }) {
-                        Icon(Icons.Default.PlaylistPlay, null, tint = Color.White)
+                        Icon(Icons.AutoMirrored.Filled.PlaylistPlay, null, tint = Color.White)
                         Text("Серии", color = Color.White)
                     }
                     if (onServers != null) TextButton(onClick = { onInteraction(); onServers() }) {
@@ -202,7 +204,9 @@ internal fun PlayerChrome(
                 val start = Offset(inset, y)
                 drawLine(Color.White.copy(alpha = .24f), start, Offset(inset + width, y), 3.dp.toPx(), StrokeCap.Round)
                 drawLine(Color.White.copy(alpha = .48f), start, Offset(inset + width * buffered, y), 3.dp.toPx(), StrokeCap.Round)
-                drawLine(Accent, start, Offset(inset + width * fraction, y), 3.dp.toPx(), StrokeCap.Round)
+                val played = inset + width * fraction
+                drawLine(Brush.horizontalGradient(listOf(Indigo, Aqua, Accent), endX = played.coerceAtLeast(1f)),
+                    start, Offset(played, y), 3.dp.toPx(), StrokeCap.Round)
                 if (seekEnabled) drawCircle(Accent, if (scrubFraction != null) 7.dp.toPx() else 5.dp.toPx(), Offset(inset + width * fraction, y))
             }
         }
@@ -310,26 +314,26 @@ internal fun PlayerGestureSurface(canSeek: Boolean, onTap: () -> Unit, onSkip: (
         })
     }) {
         if (dragSeconds != 0) Text((if (dragSeconds > 0) "+" else "") + "$dragSeconds с",
-            modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = .8f), CircleShape)
+            modifier = Modifier.align(Alignment.Center).background(OnVideo, CircleShape)
                 .padding(horizontal = 16.dp, vertical = 10.dp), color = Color.White)
         level?.let { (left, value) ->
             Row(Modifier.align(if (left) Alignment.CenterStart else Alignment.CenterEnd)
-                .padding(horizontal = 24.dp).background(Color.Black.copy(alpha = .75f), CircleShape)
+                .padding(horizontal = 24.dp).background(OnVideo, CircleShape)
                 .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (left) Icons.Default.BrightnessMedium else Icons.Default.VolumeUp, null, tint = Color.White)
+                Icon(if (left) Icons.Default.BrightnessMedium else Icons.AutoMirrored.Filled.VolumeUp, null, tint = Color.White)
                 Text("  ${(value * 100).toInt()}%", color = Color.White)
             }
         }
         if (feedback != 0) Surface(Modifier.align(if (feedback < 0) Alignment.CenterStart else Alignment.CenterEnd)
-            .padding(horizontal = 28.dp), shape = CircleShape, color = Color.Black.copy(alpha = .6f)) {
+            .padding(horizontal = 28.dp), shape = CircleShape, color = OnVideo) {
             Column(Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(if (feedback < 0) Icons.Default.FastRewind else Icons.Default.FastForward, null, tint = Color.White)
+                Icon(if (feedback < 0) Icons.Default.FastRewind else Icons.Default.FastForward, null, tint = Accent)
                 Text("${kotlin.math.abs(feedback)} с", color = Color.White, fontSize = 12.sp)
             }
         }
         if (held) Surface(Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
-            shape = RoundedCornerShape(24.dp), color = Color.Black.copy(alpha = .75f)) {
-            Text("▶▶  2×", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Color.White, fontWeight = FontWeight.Bold)
+            shape = CircleShape, color = OnVideo) {
+            Text("▶▶  2×", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Accent, fontWeight = FontWeight.Bold)
         }
     }
 }

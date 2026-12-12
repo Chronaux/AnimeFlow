@@ -1,7 +1,14 @@
 <resources>
     <style name="Theme.AnimeFlow" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:statusBarColor">#0F0F0F</item>
-        <item name="android:navigationBarColor">#0F0F0F</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">@color/launcher_bg</item>
+        <item name="android:colorPrimary">@color/launcher_bg</item>
+        <item name="android:colorAccent">@color/af_mint</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@color/launcher_bg</item>
+    </style>
+    <style name="Theme.AnimeFlow.Launch" parent="Theme.AnimeFlow">
+        <item name="android:windowBackground">@drawable/af_launch</item>
     </style>
 </resources>

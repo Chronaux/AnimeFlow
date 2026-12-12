@@ -1,1 +1,7 @@
-<resources><color name="launcher_bg">#0F0F0F</color></resources>
+<resources>
+    <color name="launcher_bg">#090D19</color>
+    <color name="af_mint">#60F1CE</color>
+    <color name="af_aqua">#1BCDCF</color>
+    <color name="af_indigo">#7782FF</color>
+    <color name="af_fold">#515DC9</color>
+</resources>

@@ -78,26 +78,17 @@ internal fun PlayerEpisodes(
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         item(key = "title") {
             Column {
-                Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, lineHeight = 24.sp)
+                Text(title, style = MaterialTheme.typography.titleLarge)
                 if (current.title.isNotBlank() && current.title != title) Text(current.title,
                     color = Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 5.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     onFavorite?.let { action ->
-                        AssistChip(onClick = action, label = { Text(if (favorite) "Сохранено" else "В избранное",
-                            fontSize = 12.sp) }, leadingIcon = {
-                            Icon(if (favorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                null, Modifier.size(18.dp))
-                        }, border = null, colors = AssistChipDefaults.assistChipColors(
-                            containerColor = SurfaceOne, labelColor = Color.White))
+                        FlowChip(if (favorite) "Сохранено" else "В избранное", favorite, action,
+                            if (favorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder)
                     }
                     onAutoNextChange?.let { change ->
-                        AssistChip(onClick = { change(!autoNext) },
-                            label = { Text(if (autoNext) "Автопереход: вкл." else "Автопереход: выкл.",
-                                fontSize = 12.sp) },
-                            leadingIcon = { Icon(Icons.Default.SkipNext, null, Modifier.size(18.dp)) },
-                            border = null, colors = AssistChipDefaults.assistChipColors(
-                                containerColor = SurfaceOne, labelColor = Color.White))
+                        FlowChip("Автопереход", autoNext, { change(!autoNext) }, Icons.Default.SkipNext)
                     }
                 }
                 if (synopsis.isNotBlank()) {
@@ -108,17 +99,16 @@ internal fun PlayerEpisodes(
                     }
                 }
                 if (descriptionExpanded) Text(synopsis, color = Muted, fontSize = 13.sp, lineHeight = 20.sp,
-                    modifier = Modifier.fillMaxWidth().background(SurfaceOne, RoundedCornerShape(12.dp)).padding(12.dp))
+                    modifier = Modifier.fillMaxWidth().background(SurfaceOne, RadiusMedium).padding(12.dp))
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Серии" + if (episodes.isNotEmpty()) " · ${episodes.size}" else "",
-                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    FlowTitle("Серии", Modifier.weight(1f), episodes.size.takeIf { it > 0 })
                     if (episodes.any { it.number == current.number }) TextButton(onClick = {
                         focus.clearFocus(); query = ""
                         scope.launch {
                             withFrameNanos { }
                             listState.animateScrollToItem((if (showEpisodeSearch) 2 else 1) + episodes.indexOfFirst { it.number == current.number })
                         }
-                    }) { Text("К текущей", color = Color.White, fontSize = 12.sp) }
+                    }) { Text("К текущей", color = Accent, fontSize = 12.sp) }
                     val previous = episodes.lastOrNull { it.number == current.number - 1 }
                     val next = episodes.consecutive(current.number)
                     IconButton(onClick = { previous?.let(select) }, enabled = previous != null) {
@@ -134,14 +124,12 @@ internal fun PlayerEpisodes(
             OutlinedTextField(query, onValueChange = { query = it; listState.requestScrollToItem(1) }, singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
-                modifier = Modifier.fillMaxWidth().testTag("player-episode-search"), shape = RoundedCornerShape(28.dp),
+                modifier = Modifier.fillMaxWidth().testTag("player-episode-search"), shape = RadiusMedium,
                 placeholder = { Text("Номер или название серии", fontSize = 13.sp) },
                 leadingIcon = { Icon(Icons.Default.Search, null, tint = Muted) },
                 trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = ""; listState.requestScrollToItem(0) }) {
                     Icon(Icons.Default.Close, "Очистить поиск серий")
-                } }, colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = SurfaceOne,
-                    focusedContainerColor = SurfaceOne, unfocusedBorderColor = Color.Transparent,
-                    focusedBorderColor = SurfaceTwo))
+                } }, colors = flowFieldColors())
         }
         if (loading && episodes.isEmpty()) item(key = "loading") { PlayerLoadingIndicator("Получаем список серий…") }
         if (error != null) item(key = "error") {
@@ -165,12 +153,12 @@ internal fun PlayerEpisodes(
 internal fun EpisodeRow(episode: Episode, active: Boolean, position: Long, onSelect: (Episode) -> Unit,
     completed: Boolean = false, preview: String? = null, anime: Anime? = null,
     blur: Boolean = false, onToggle: (() -> Unit)? = null) {
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                .background(if (active) SurfaceOne else Color.Transparent)
+            Row(Modifier.fillMaxWidth().clip(RadiusMedium)
+                .background(if (active) Selection else Color.Transparent)
                 .clickable(enabled = !active, onClickLabel = "Смотреть серию ${episode.number}") { onSelect(episode) }
                 .padding(vertical = 9.dp, horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.width(112.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)).background(SurfaceTwo)) {
+                Box(Modifier.width(112.dp).aspectRatio(16f / 9f).clip(RadiusSmall).background(SurfaceTwo)) {
                     if (blur && !completed && !active) {
                         if (android.os.Build.VERSION.SDK_INT >= 31) Box(Modifier.fillMaxSize().blur(14.dp)) {
                             EpisodeImage(episode, preview, anime, active)
@@ -180,18 +168,17 @@ internal fun EpisodeRow(episode: Episode, active: Boolean, position: Long, onSel
                     val durationMs = episode.durationSeconds?.takeIf { it > 0 }?.times(1000L)
                         ?: episode.durationMinutes?.takeIf { it > 0 }?.times(60_000L)
                     if (!completed && position > 0 && durationMs != null) {
-                        LinearProgressIndicator(progress = { (position.toFloat() / durationMs).coerceIn(0f, 1f) },
-                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp),
-                            color = Accent, trackColor = SurfaceTwo)
+                        FlowProgress(position.toFloat() / durationMs,
+                            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp))
                     }
                     Text(episode.durationSeconds?.takeIf { it > 0 }?.let { playbackTime(it * 1000L) }
                         ?: episode.durationMinutes?.takeIf { it > 0 }?.let { "$it:00" }
                         ?: "#${episode.number}",
                         color = Color.White, fontSize = 10.sp, modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
-                            .background(Color.Black.copy(alpha = .8f), RoundedCornerShape(3.dp)).padding(horizontal = 4.dp, vertical = 1.dp))
+                            .background(OnVideo, RoundedCornerShape(3.dp)).padding(horizontal = 4.dp, vertical = 1.dp))
                 }
                 Column(Modifier.weight(1f)) {
-                    Text("Серия ${episode.number}", color = Color.White, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                    Text("Серия ${episode.number}", color = Ink, style = MaterialTheme.typography.titleSmall)
                     if (episode.title.isNotBlank()) Text(episode.title, color = Muted, fontSize = 12.sp,
                         maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 17.sp)
                     if (active) Text("Сейчас", color = Accent, fontSize = 11.sp)
@@ -227,7 +214,8 @@ private fun BoxScope.EpisodeImage(episode: Episode, preview: String?, anime: Ani
         AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(), onError = { failed = failed + url })
     } else {
-        Text("${episode.number}", color = if (active) Accent else Muted,
+        FlowWaves(Modifier.fillMaxWidth().fillMaxHeight(.55f).align(Alignment.BottomCenter))
+        Text("${episode.number}", color = if (active) Accent else Ink,
             fontSize = 20.sp, fontWeight = FontWeight.Medium, modifier = Modifier.align(Alignment.Center))
     }
 }

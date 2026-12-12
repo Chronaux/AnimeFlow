@@ -8,7 +8,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -19,14 +18,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import dev.animeflow.data.*
 import dev.animeflow.player.EpisodeRow
 import dev.animeflow.player.rememberEpisodeImages
@@ -76,32 +72,39 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
             Box(Modifier.fillMaxWidth().aspectRatio(1.9f).background(SurfaceOne)) {
                 AnimeWideArtwork(details, Modifier.fillMaxSize())
                 IconButton(onClick = onBack, modifier = Modifier.align(Alignment.TopStart).padding(4.dp)
-                    .background(Color.Black.copy(alpha = .4f), CircleShape)) {
+                    .background(OnVideo, CircleShape)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = Color.White)
                 }
             }
         }
         item {
             Column(Modifier.padding(16.dp)) {
-                Text(details.title, fontSize = 22.sp, fontWeight = FontWeight.Bold, lineHeight = 28.sp)
+                Text(details.title, style = MaterialTheme.typography.headlineSmall)
                 if (details.romajiTitle.isNotBlank() && details.romajiTitle != details.title)
                     Text(details.romajiTitle, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val facts = listOfNotNull(details.year?.toString(), details.rating?.let { "★ ${"%.1f".format(it / 10.0)}" }, details.episodes?.let { "$it сер." }, details.durationMinutes?.let { "$it мин." })
-                Text(facts.joinToString(" · "), color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+                val facts = listOfNotNull(details.year?.toString(), details.episodes?.let { "$it сер." },
+                    details.durationMinutes?.let { "$it мин." })
+                Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    details.rating?.let { RatingLabel(it) }
+                    if (facts.isNotEmpty()) Text(facts.joinToString(" · "), color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
                 val moreFacts = listOfNotNull(statusLabel(details.status), details.studios.firstOrNull(),
                     details.format.takeIf { it.isNotBlank() })
                 if (moreFacts.isNotEmpty()) Text(moreFacts.joinToString(" · "), color = Muted,
                     fontSize = 12.sp, modifier = Modifier.padding(bottom = 10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(onClick = { resumeEpisode?.let(play) }, enabled = selected != null && resumeEpisode != null,
-                        modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = PageBg)) {
+                        modifier = Modifier.weight(1f).heightIn(min = 50.dp), shape = RadiusMedium,
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = PageBg)) {
                         Icon(Icons.Default.PlayArrow, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp))
                         Text(resumeEpisode?.let { if (store.position(anime.id, it.number) > 0) "Продолжить · ${it.number}" else "Смотреть · серия ${it.number}" }
                             ?: if (loadingShows || loadingEpisodes) "Ищем серии…" else if (last > 0 && episodes.isNotEmpty()) "Выберите серию ниже" else "Нет доступных серий", fontSize = 13.sp)
                     }
                     FilledTonalIconButton(onClick = { store.cacheAnime(details); store.toggleFavorite(anime.id) },
-                        modifier = Modifier.size(48.dp), colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = SurfaceOne)) {
+                        modifier = Modifier.size(50.dp), shape = RadiusMedium,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = if (favorite) Selection else SurfaceTwo,
+                            contentColor = if (favorite) Accent else Ink)) {
                         Icon(if (favorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                             if (favorite) "Убрать из избранного" else "В избранное")
                     }
@@ -110,7 +113,7 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
                 AiringCountdown(details)
                 ShelfControl(details, store, watch)
                 if (description.isNotBlank()) Column(Modifier.padding(top = 14.dp).fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp)).background(SurfaceOne).clickable { descriptionExpanded = !descriptionExpanded }.padding(12.dp)) {
+                    .clip(RadiusMedium).background(SurfaceOne).clickable { descriptionExpanded = !descriptionExpanded }.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Об аниме", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         Icon(if (descriptionExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Раскрыть описание", Modifier.size(20.dp))
@@ -118,16 +121,16 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
                     Text(description, color = Muted, fontSize = 13.sp, lineHeight = 19.sp,
                         maxLines = if (descriptionExpanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
                     if (descriptionExpanded && anime.genres.isNotEmpty()) Text(anime.genres.joinToString(" · ") { localizedGenre(it) },
-                        color = Color.White, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+                        color = Iris, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
                 }
                 if (detailsError && description.isBlank()) TextButton(onClick = { model.retry() }) { Text("Загрузить описание") }
             }
         }
         item {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(12.dp))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RadiusMedium)
                 .background(SurfaceOne).clickable(enabled = candidates.isNotEmpty()) { sourceSheet = true }.padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(Icons.Default.Dns, null, tint = Muted, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.Dns, null, tint = Accent, modifier = Modifier.size(20.dp))
                 Column(Modifier.weight(1f)) {
                     Text(selected?.let { it.sourceName() }
                         ?: if (loadingShows) "Проверяем видеосерверы…" else "Нет доступных источников", fontSize = 13.sp)
@@ -155,22 +158,19 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
             RetrySection(episodeError ?: "Серии не найдены") { model.retry() }
         }
         if (episodes.isNotEmpty()) {
-            item { Text("Доступно для просмотра · ${episodes.size}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp)) }
+            item { FlowTitle("Серии", Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp), count = episodes.size) }
             item {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = hideWatched, onClick = { hideWatched = !hideWatched },
-                        label = { Text("Скрыть просмотренные") })
-                    FilterChip(selected = watch.profile.blur, onClick = { store.profile { it.copy(blur = !it.blur) } },
-                        label = { Text("Без спойлеров") })
+                    FlowChip("Скрыть просмотренные", hideWatched, { hideWatched = !hideWatched }, Icons.Default.DoneAll)
+                    FlowChip("Без спойлеров", watch.profile.blur, { store.profile { it.copy(blur = !it.blur) } }, Icons.Default.VisibilityOff)
                 }
             }
             if (episodes.size > 10) item {
                 OutlinedTextField(episodeQuery, onValueChange = { episodeQuery = it },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                     placeholder = { Text("Номер или название серии", fontSize = 13.sp) }, singleLine = true,
-                    shape = RoundedCornerShape(28.dp), leadingIcon = { Icon(Icons.Default.Search, null) },
+                    shape = RadiusMedium, colors = flowFieldColors(), leadingIcon = { Icon(Icons.Default.Search, null) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
             }
@@ -199,9 +199,9 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
         }
     }
     if (sourceSheet) ModalBottomSheet(onDismissRequest = { sourceSheet = false }, sheetState = sheetState,
-        containerColor = SurfaceOne, contentColor = Color.White) {
+        shape = SheetShape, containerColor = SurfaceOne, contentColor = Ink) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Источники · ${candidates.size}", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            FlowTitle("Источники", Modifier.weight(1f), candidates.size)
             if (loadingShows) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             else IconButton(onClick = { sourceSheet = false; model.retry() }) {
                 Icon(Icons.Default.Refresh, "Проверить источники заново")
@@ -216,7 +216,7 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
                         "EN soft-subs".takeIf { show.hasEnglishSubs }).joinToString(" · ")) },
                     leadingContent = { RadioButton(chosen, onClick = null) },
                     modifier = Modifier.clickable { model.select(show); sourceSheet = false },
-                    colors = ListItemDefaults.colors(containerColor = SurfaceOne))
+                    colors = ListItemDefaults.colors(containerColor = if (chosen) Selection else SurfaceOne))
             }
         }
     }

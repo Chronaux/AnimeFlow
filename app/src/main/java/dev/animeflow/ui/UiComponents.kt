@@ -18,15 +18,15 @@ import dev.animeflow.ui.state.*
 
 @Composable
 internal fun CatalogSkeleton() {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Box(Modifier.fillMaxWidth().height(222.dp).background(SurfaceOne, RadiusLarge))
         repeat(2) {
-            Column {
-                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(SurfaceOne))
-                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(38.dp).background(SurfaceTwo, CircleShape))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(Modifier.fillMaxWidth(.85f).height(14.dp).background(SurfaceOne, RoundedCornerShape(4.dp)))
-                        Box(Modifier.fillMaxWidth(.6f).height(11.dp).background(SurfaceOne, RoundedCornerShape(4.dp)))
+            Row(Modifier.fillMaxWidth().background(SurfaceOne, RadiusMedium).padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Box(Modifier.width(92.dp).aspectRatio(2f / 3f).background(SurfaceTwo, RadiusSmall))
+                Column(Modifier.weight(1f).padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                    listOf(.35f, .9f, .65f, .48f).forEach { length ->
+                        Box(Modifier.fillMaxWidth(length).height(12.dp).background(SurfaceTwo, RadiusSmall))
                     }
                 }
             }
@@ -36,29 +36,33 @@ internal fun CatalogSkeleton() {
 
 @Composable
 internal fun RetrySection(message: String, onRetry: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(20.dp)) {
-        Text(message, color = Muted, fontSize = 14.sp)
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(onClick = onRetry) {
-            Icon(Icons.Default.Refresh, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Повторить")
-        }
+    Row(Modifier.fillMaxWidth().padding(8.dp).background(SurfaceOne, RadiusMedium)
+        .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(Icons.Default.CloudOff, null, tint = Warning, modifier = Modifier.size(22.dp))
+        Text(message, Modifier.weight(1f), color = Ink, style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = onRetry) { Text("Повторить") }
     }
 }
 
 @Composable
 internal fun LoadingSection(label: String) {
-    Row(Modifier.fillMaxWidth().padding(22.dp), verticalAlignment = Alignment.CenterVertically) {
-        CircularProgressIndicator(Modifier.size(21.dp), strokeWidth = 2.dp)
+    Row(Modifier.fillMaxWidth().padding(vertical = 18.dp, horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        CircularProgressIndicator(Modifier.size(20.dp), color = Accent, trackColor = SurfaceTwo, strokeWidth = 2.dp)
         Spacer(Modifier.width(12.dp))
-        Text(label, color = Muted, fontSize = 13.sp)
+        Text(label, color = Muted, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
 @Composable
 internal fun ErrorSection(message: String) {
-    Text(message, modifier = Modifier.fillMaxWidth().padding(23.dp), color = Muted, fontSize = 13.sp)
+    Column(Modifier.fillMaxWidth().padding(vertical = 34.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        StateArtwork(Icons.Default.SearchOff, Modifier.size(190.dp, 104.dp))
+        Text(message, color = Ink, style = MaterialTheme.typography.titleMedium)
+        Text("Попробуйте другое название", color = Muted, style = MaterialTheme.typography.bodyMedium)
+    }
 }
 
 internal fun statusLabel(status: String): String? = when (status) {
@@ -83,4 +87,3 @@ internal val genreTranslations = mapOf(
 )
 
 internal fun localizedGenre(genre: String): String = genreTranslations[genre] ?: genre
-

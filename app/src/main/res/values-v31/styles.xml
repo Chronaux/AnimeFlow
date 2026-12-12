@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.AnimeFlow.Launch" parent="Theme.AnimeFlow">
+        <item name="android:windowSplashScreenBackground">@color/launcher_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+    </style>
+</resources>

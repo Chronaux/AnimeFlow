@@ -32,9 +32,10 @@ class MainActivity : ComponentActivity() {
     private companion object { var cold = true }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(R.style.Theme_AnimeFlow)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK))
+            navigationBarStyle = SystemBarStyle.dark(getColor(R.color.launcher_bg)))
         if (android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         setContent {
             AnimeFlowTheme {
