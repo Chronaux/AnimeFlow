@@ -40,15 +40,20 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     private val refreshed = HashSet<StreamKey>()
     private var recoveries = 0
     private var requireEnglish = false
+    private var lastNetworkFailure = false
+    private var reconnectPending = false
     private var nextCancelled = false
     private var foreground = true
 
-    fun open(request: PlaybackRequest, force: Boolean = false) {
+    fun open(request: PlaybackRequest, force: Boolean = false, keepEnglish: Boolean = false) {
         if (!force && state.value.request == request && state.value.phase != PlaybackPhase.IDLE) return
         stopJobs(); generation++
+        lastNetworkFailure = false
+        reconnectPending = false
         prepared = null
-        failed.clear(); retried.clear(); refreshed.clear(); recoveries = 0; requireEnglish = false; nextCancelled = false
+        failed.clear(); retried.clear(); refreshed.clear(); recoveries = 0; requireEnglish = keepEnglish; nextCancelled = false
         mutableState.value = PlaybackState(request = request, phase = PlaybackPhase.RESOLVING,
+            revision = if (force) state.value.revision else 0,
             autoNext = state.value.autoNext, loadingEpisodes = true)
         sources.registerTitle(request.anime.id, request.show)
         loadEpisodes()
@@ -124,6 +129,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     private fun allowed(stream: StreamInfo) = stream.validUntil(System.currentTimeMillis()) > System.currentTimeMillis() &&
         stream.key !in failed && (!requireEnglish || StreamRanking.hasEnglish(stream))
     private fun connect(stream: StreamInfo) {
+        lastNetworkFailure = false
         connectedAt = System.nanoTime()
         frameReported = false
         preload?.cancel()
@@ -165,7 +171,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
         prepared = next
         preparedAt = now
         preload = scope.launch {
-            try { withTimeoutOrNull(18_000) { sources.preload(request.show, next) } }
+            try { withTimeoutOrNull(18_000) { sources.prepareNext(request.show, next, state.value.stream) } }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { /* Playback can still resolve this episode on demand. */ }
         }
@@ -199,6 +205,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
         val request = state.value.request ?: return
         if (state.value.stream?.key != stream.key || state.value.phase !in listOf(PlaybackPhase.CONNECTING, PlaybackPhase.PLAYING)) return
         preload?.cancel(); countdown?.cancel()
+        lastNetworkFailure = kind == PlaybackFailureKind.NETWORK
         sources.report(stream)
         requireEnglish = requireEnglish || StreamRanking.hasEnglish(stream)
         if (++recoveries > 3) { terminal("Не удалось восстановить просмотр. Выберите другой сервер или повторите загрузку"); return }
@@ -243,6 +250,13 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     private fun terminal(message: String) {
         subtitleGrace?.cancel(); qualityGrace?.cancel()
         mutableState.update { it.copy(stream = null, phase = PlaybackPhase.FAILED, error = message) }
+    }
+    fun networkRestored() {
+        if (!foreground) { reconnectPending = true; return }
+        val value = state.value
+        if (!lastNetworkFailure || value.phase != PlaybackPhase.FAILED || value.request == null) return
+        val english = requireEnglish
+        open(value.request, force = true, keepEnglish = english)
     }
     fun retry() {
         val request = state.value.request ?: return
@@ -303,7 +317,11 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
         countdown?.cancel(); preload?.cancel()
         mutableState.update { it.copy(nextCountdown = null, pendingEpisode = null) }
     }
-    fun onStart() { foreground = true; if (state.value.ended) startCountdown() }
+    fun onStart() {
+        foreground = true
+        if (reconnectPending) { reconnectPending = false; networkRestored() }
+        if (state.value.ended) startCountdown()
+    }
     fun cancelNext() { nextCancelled = true; countdown?.cancel(); mutableState.update { it.copy(nextCountdown = null) } }
     fun consumeNext(): Episode? = state.value.pendingEpisode.also { mutableState.update { row -> row.copy(pendingEpisode = null) } }
     private fun stopJobs() {

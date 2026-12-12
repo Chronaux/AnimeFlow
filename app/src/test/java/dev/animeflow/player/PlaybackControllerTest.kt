@@ -268,4 +268,24 @@ class PlaybackControllerTest {
         assertNull(controller.consumeNext())
         controller.close()
     }
+
+    @Test fun reconnectOnlyAfterTerminalNetworkFailureAndKeepEnglish() = runTest {
+        val a = stream("primary")
+        val sources = Sources(listOf(a))
+        val controller = PlaybackController(this, sources)
+        controller.open(PlaybackRequest(anime, title, episode))
+        advanceUntilIdle()
+        controller.ready()
+        val revision = controller.state.value.revision
+        controller.networkRestored()
+        assertEquals(revision, controller.state.value.revision)
+        repeat(2) { controller.failure(a, PlaybackFailureKind.NETWORK); advanceUntilIdle() }
+        assertEquals(PlaybackPhase.FAILED, controller.state.value.phase)
+        sources.primary = listOf(stream("other", false), stream("english"))
+        controller.networkRestored()
+        advanceUntilIdle()
+        assertEquals("english", controller.state.value.stream?.server)
+        assertTrue(controller.state.value.revision > revision)
+        controller.close()
+    }
 }

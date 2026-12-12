@@ -172,7 +172,7 @@ internal class AniPmSource(
             ?: data.optJSONObject("packages")?.optJSONObject("episodes") ?: JSONObject()
         return (0 until rows.length()).mapNotNull { i ->
             val row = rows.optJSONObject(i) ?: return@mapNotNull null
-            val number = row.optInt("number").takeIf { it in 1..10000 } ?: return@mapNotNull null
+            val number = row.optString("number").toIntOrNull()?.takeIf { it in 1..10000 } ?: return@mapNotNull null
             if (!packages.optJSONObject(number.toString()).let { it?.optBoolean("sub") == true }) return@mapNotNull null
             Episode(number, number.toString(), row.optString("title").takeUnless { it == "null" }.orEmpty(),
                 row.optInt("runtimeSeconds").takeIf { it > 0 }?.div(60),

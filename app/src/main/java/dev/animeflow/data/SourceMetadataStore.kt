@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 
 internal class SourceMetadataStore(private val persistentDir: File?, private val providerIds: Set<String>,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO) {
+    private val invalid = BoundedCache<String, Boolean>(512)
     // Persistent metadata only. Never write expiring HLS URLs, cookies or tokens to disk.
     private fun fileFor(prefix: String, key: String): File? {
         val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
@@ -19,6 +20,7 @@ internal class SourceMetadataStore(private val persistentDir: File?, private val
 
     suspend fun storedShows(anime: Anime): List<ProviderTitle> = withContext(ioDispatcher) {
         runCatching {
+            if (invalid["match:${anime.id}"] == true) return@withContext emptyList()
             val file = fileFor("matches", anime.id.toString()) ?: return@withContext emptyList()
             if (!file.exists()) return@withContext emptyList()
             val json = JSONObject(file.readText())
@@ -56,11 +58,14 @@ internal class SourceMetadataStore(private val persistentDir: File?, private val
             val temp = File(file.path + ".tmp")
             temp.writeText(json.toString())
             if (!temp.renameTo(file)) { file.writeText(json.toString()); temp.delete() }
+            invalid.remove("match:${anime.id}")
+            trim(file)
         }
     }
 
     suspend fun storedEpisodes(show: ProviderTitle, status: String, onStale: (List<Episode>) -> Unit): List<Episode> = withContext(ioDispatcher) {
         runCatching {
+            if (invalid["${show.provider}:${show.slug}"] == true) return@withContext emptyList()
             val file = fileFor("episodes", "${show.provider}:${show.slug}")
                 ?: return@withContext emptyList()
             if (!file.exists()) return@withContext emptyList()
@@ -100,14 +105,18 @@ internal class SourceMetadataStore(private val persistentDir: File?, private val
             val tmp = File(file.path + ".tmp")
             tmp.writeText(json.toString())
             if (!tmp.renameTo(file)) { file.writeText(json.toString()); tmp.delete() }
-            file.parentFile?.listFiles { entry -> entry.extension == "json" }
-                ?.sortedByDescending { it.lastModified() }?.drop(192)?.forEach { it.delete() }
+            invalid.remove("${show.provider}:${show.slug}")
+            trim(file)
         }
     }
 
+    private fun trim(file: File) {
+        file.parentFile?.listFiles { entry -> entry.extension == "json" && entry.name != "health-v1.json" }
+            ?.sortedByDescending { it.lastModified() }?.drop(192)?.forEach { it.delete() }
+    }
 
     fun invalidate(animeId: Int, shows: List<ProviderTitle>) {
-        fileFor("matches", animeId.toString())?.delete()
-        shows.forEach { fileFor("episodes", "${it.provider}:${it.slug}")?.delete() }
+        invalid["match:$animeId"] = true
+        shows.forEach { invalid["${it.provider}:${it.slug}"] = true }
     }
 }

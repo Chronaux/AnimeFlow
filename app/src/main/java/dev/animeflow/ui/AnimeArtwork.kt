@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.crossfade
 import dev.animeflow.data.Anime
 
 /** Keeps poster art vertical and wide art cinematic, without enlarging a portrait into 16:9. */
@@ -60,7 +61,7 @@ internal fun AnimePoster(anime: Anime, modifier: Modifier = Modifier) {
     val artwork = anime.cover.takeUnless { failed || it.isBlank() } ?: anime.banner
     Box(modifier.aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(SurfaceOne)) {
         if (artwork.isNotBlank()) AsyncImage(
-            model = ImageRequest.Builder(context).data(artwork).build(),
+            model = remember(context, artwork) { ImageRequest.Builder(context).data(artwork).crossfade(160).build() },
             onError = { failed = true },
             contentDescription = null,
             contentScale = ContentScale.Fit,

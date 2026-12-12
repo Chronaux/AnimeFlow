@@ -182,9 +182,14 @@ class PlayerUiTest {
         assertTrue("Video must render a real frame",firstFrame.get())
         compose.onAllNodesWithText("English",substring=true).onFirst().assertExists()
         assertTrue("Playback position must advance",store.position(anime.id,1)>1000)
+        // A first frame and a saved position do not imply that the controls have auto-hidden.
+        // Tapping an already visible overlay hides the very button we want to exercise.
+        val controls = compose.onAllNodesWithContentDescription("Настройки плеера")
+        compose.waitUntil(timeoutMillis = 12_000) { controls.fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithTag("player-gesture-surface").performTouchInput { click(Offset(width*.95f,height*.45f)) }
+        compose.waitUntil(timeoutMillis = 4_000) { controls.fetchSemanticsNodes().isNotEmpty() }
         screenshot("live-backup-player",fullWindow=true)
-        compose.onNodeWithContentDescription("Настройки плеера").performClick()
+        compose.onNodeWithContentDescription("Настройки плеера").assertIsDisplayed().performClick()
         compose.onNodeWithText("Качество · Авто").performClick()
         compose.onNodeWithText("Авто · адаптивное").assertIsDisplayed()
         screenshot("player-quality-sheet",fullWindow=true)
@@ -236,5 +241,15 @@ class PlayerUiTest {
             assertEquals(setOf(true, false), sides)
             assertEquals(0L, seek)
         }
+    }
+
+    @Test fun horizontalDragSeeksOnceOnRelease() {
+        val seeks = mutableListOf<Long>()
+        compose.setContent { TestScene {
+            PlayerGestureSurface(true, onTap = {}, onSkip = { seeks += it }, onHoldSpeed = {},
+                modifier = Modifier.fillMaxSize())
+        } }
+        compose.onNodeWithTag("player-gesture-surface").performTouchInput { swipeRight() }
+        compose.runOnIdle { assertTrue(seeks.single() in 1_000L..120_000L) }
     }
 }

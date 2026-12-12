@@ -21,6 +21,7 @@ interface PlaybackSources {
     suspend fun alternatives(anime: Anime, episodeNumber: Int, exclude: String?, onStreams: suspend (List<StreamInfo>) -> Unit)
     suspend fun verifyStreams(streams: List<StreamInfo>, onVerified: (StreamInfo) -> Unit): List<StreamInfo>
     suspend fun refresh(anime: Anime, stream: StreamInfo): List<StreamInfo>
+    suspend fun prepareNext(show: ProviderTitle, episode: Episode, current: StreamInfo?) = preload(show, episode)
     suspend fun preload(show: ProviderTitle, episode: Episode)
     fun report(stream: StreamInfo, startupMs: Long? = null, stall: Boolean = false) {}
     fun score(stream: StreamInfo): Double = 0.0
@@ -132,7 +133,7 @@ class SourceResolver(
         // A stored match accelerates its own adapter only. A stale hit on a slow
         // provider must never block a new provider or suppress the rest of the scan.
         val previous = metadata.storedShows(anime).groupBy { it.provider }
-        ordered().mapIndexed { index, adapter -> launch {
+        ordered().sortedByDescending { previous.containsKey(it.id) }.mapIndexed { index, adapter -> launch {
             if (index >= 4) delay(180L * (index / 4))
             scans.withPermit {
             val saved = previous[adapter.id].orEmpty().filter { plausible(anime, it, adapter.id) }
@@ -271,6 +272,21 @@ class SourceResolver(
         reject(stream)
         provider(owner.title).invalidate(anime.id)
         return streams(owner.title, owner.episode)
+    }
+    override suspend fun prepareNext(show: ProviderTitle, episode: Episode, current: StreamInfo?) {
+        val preferred = current?.owner?.title
+        if (preferred != null && titleKey(preferred) != titleKey(show)) {
+            try {
+                val match = provider(preferred).episodeForPlayback(preferred, episode.number) { episodes(preferred) }
+                if (match != null) {
+                    preload(preferred, match)
+                    if (fresh(verifiedCache[streamKey(preferred, match)]).orEmpty().any {
+                            VideoQuality.tier(it.maxVideoHeight) == 2 && StreamRanking.hasEnglish(it) }) return
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { /* Fall back to the selected catalog. */ }
+        }
+        preload(show, episode)
     }
     override suspend fun preload(show: ProviderTitle, episode: Episode) {
         streams(show, episode) { candidates -> verifyStreams(candidates) {} }

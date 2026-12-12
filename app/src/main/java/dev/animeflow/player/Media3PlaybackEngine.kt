@@ -184,6 +184,13 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
         if (old != null) sessionVolume = old.volume
         old?.release()
     }
+    fun stopFailed() {
+        val current = player.value ?: return
+        if (current.playbackState != Player.STATE_IDLE) {
+            save()
+            current.stop()
+        }
+    }
     fun clear() { releasePlayer(); stream = null; revision = -1; saving?.cancel(); saving = null }
     fun close() { clear() }
 }

@@ -34,6 +34,7 @@ internal data class StreamProbe(val latencyMs: Long, val maxVideoHeight: Int?)
 
 internal object Http {
     private val client = OkHttpClient.Builder()
+        .apply { if (dev.animeflow.BuildConfig.DEBUG) eventListener(dev.animeflow.diagnostics.DebugStats) }
         .dispatcher(Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = 8 })
         .followSslRedirects(false)
         .connectTimeout(7, TimeUnit.SECONDS)

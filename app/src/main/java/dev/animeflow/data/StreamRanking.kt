@@ -62,6 +62,7 @@ internal object StreamRanking {
             val probe = locks.withLock(key) {
                 val now = System.currentTimeMillis()
                 val cached = cache[key]?.takeIf { it.expiresAt > now }
+                dev.animeflow.diagnostics.DebugStats.cache(cached != null || candidate.latencyMs != null)
                 when {
                     candidate.latencyMs != null -> StreamProbe(candidate.latencyMs, candidate.maxVideoHeight)
                     cached != null -> cached.result

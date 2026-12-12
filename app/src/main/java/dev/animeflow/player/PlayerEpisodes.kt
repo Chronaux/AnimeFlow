@@ -38,6 +38,7 @@ import dev.animeflow.ui.*
 
 internal fun filterPlayerEpisodes(episodes: List<Episode>, query: String): List<Episode> {
     val term = query.trim()
+    term.toIntOrNull()?.let { number -> return episodes.filter { it.number == number } }
     return if (term.isEmpty()) episodes else episodes.filter {
         it.number.toString().contains(term) || it.title.contains(term, ignoreCase = true)
     }
@@ -62,6 +63,15 @@ internal fun PlayerEpisodes(
     val select: (Episode) -> Unit = { focus.clearFocus(); onSelect(it) }
     val filtered = remember(episodes, query) { filterPlayerEpisodes(episodes, query) }
     val showEpisodeSearch = episodes.size > 8
+    val currentIndex = remember(episodes, current.number) { episodes.indexOfFirst { it.number == current.number } }
+    var positioned by rememberSaveable(title, current.number) { mutableStateOf(false) }
+    LaunchedEffect(currentIndex, loading) {
+        if (!positioned && currentIndex >= 0 && query.isEmpty() && !loading) {
+            positioned = true
+            if (currentIndex > 8 && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
+                listState.scrollToItem(currentIndex + if (showEpisodeSearch) 2 else 1)
+        }
+    }
     LazyColumn(modifier.imePadding(), state = listState,
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -83,7 +83,7 @@ class KaaSource(
             }
         }.awaitAll()
         val found = replies.flatten().distinctBy { it.slug }.sortedByDescending { it.score }
-        searchCache[anime.id] = CacheEntry(System.currentTimeMillis() + 4 * 60_000, found)
+        if (found.isNotEmpty()) searchCache[anime.id] = CacheEntry(System.currentTimeMillis() + 4 * 60_000, found)
         found
     }
 
@@ -97,7 +97,8 @@ class KaaSource(
                 val orig = item.optString("title").takeUnless { it == "null" }.orEmpty()
                 val locales = item.optJSONArray("locales") ?: JSONArray()
                 val japanese = (0 until locales.length()).any { locales.optString(it) == "ja-JP" }
-                if (!japanese && item.isNull("watch_uri")) return@mapNotNull null
+                if (!japanese && (locales.length() > 0 || item.isNull("watch_uri"))) return@mapNotNull null
+                if (!compatibleEdition(anime, en, orig, item.optString("type"))) return@mapNotNull null
                 val match = listOf(anime.title, anime.englishTitle, anime.romajiTitle)
                     .filter { it.isNotBlank() }.maxOfOrNull { title ->
                         maxOf(matchScore(en.ifBlank { orig }, title),

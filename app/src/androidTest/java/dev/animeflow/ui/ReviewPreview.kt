@@ -6,7 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 
 /** Small previews of synthetic Compose test scenes on the CI emulator for inline PR review. */
 internal fun reviewPreview(name: String, bitmap: Bitmap) {
-    if (!android.os.Build.FINGERPRINT.contains("generic") && !android.os.Build.MODEL.contains("sdk")) return
+    if (android.os.Build.HARDWARE !in listOf("ranchu", "goldfish") && !android.os.Build.MODEL.contains("sdk", true)) return
     if (name !in setOf("app-library", "app-search", "player-portrait", "catalog-feed", "quick-controls", "player-loading")) return
     val scaled = Bitmap.createScaledBitmap(bitmap, 300, 300 * bitmap.height / bitmap.width, true)
     val data = java.io.ByteArrayOutputStream()

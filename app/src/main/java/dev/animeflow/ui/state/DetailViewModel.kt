@@ -27,6 +27,7 @@ class DetailViewModel(private val saved: SavedStateHandle, private val repo: Ani
     private var finishDiscovery: (() -> Unit)? = null
 
     fun open(anime: Anime) {
+        val shown = metrics.start("detail_state")
         val changed = activeId != anime.id
         if (!changed && observation?.isActive == true) return
         deactivate()
@@ -36,6 +37,7 @@ class DetailViewModel(private val saved: SavedStateHandle, private val repo: Ani
             saved["animeId"] = anime.id
             mutableState.value = DetailState(anime = store.cachedAnime(anime.id) ?: anime)
         }
+        shown()
         store.cacheAnime(anime)
         finishDiscovery = metrics.start("first_compatible_source")
         manager.open(anime)

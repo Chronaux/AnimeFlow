@@ -46,6 +46,7 @@ class SourceAvailabilityTest {
                 true
             } ?: report.appendText("Time budget reached\n")
         } catch (_: SourceException) { report.appendText("No verified responses\n") }
+        report.appendText("Debug counters " + dev.animeflow.diagnostics.DebugStats.summary() + "\n")
         for (error in sources.failures.value) report.appendText("${error.provider} | ${error.kind}\n")
         Unit
     }
