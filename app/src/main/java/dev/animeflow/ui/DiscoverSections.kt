@@ -20,10 +20,9 @@ internal fun EpisodeGroups(episodes: List<Episode>, current: Int, select: (Int) 
     val groups = remember(episodes) { episodes.map { (it.number - 1) / 50 }.distinct() }
     val state = rememberLazyListState(initialFirstVisibleItemIndex = groups.indexOf(current).coerceAtLeast(0))
     LazyRow(state = state, horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
-        item { FilterChip(current < 0, onClick = { select(-1) }, label = { Text("Все") }) }
+        item { FlowChip("Все", current < 0, { select(-1) }) }
         items(groups) { number ->
-            FilterChip(selected = current == number, onClick = { select(number) },
-                label = { Text("${number * 50 + 1}–${minOf(number * 50 + 50, episodes.last().number)}") })
+            FlowChip("${number * 50 + 1}–${minOf(number * 50 + 50, episodes.last().number)}", current == number, { select(number) })
         }
     }
 }
@@ -32,13 +31,13 @@ internal fun EpisodeGroups(episodes: List<Episode>, current: Int, select: (Int) 
 internal fun PosterStrip(title: String, cards: List<Pair<String, Anime>>, onOpen: (Anime) -> Unit) {
     if (cards.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-        Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 10.dp, bottom = 10.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
+        FlowTitle(title, Modifier.padding(start = 4.dp, bottom = 12.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(horizontal = 4.dp)) {
             items(cards, key = { it.second.id }) { (label, anime) ->
                 Column(Modifier.width(108.dp).clickable { onOpen(anime) }) {
                     AnimePoster(anime, Modifier.fillMaxWidth())
-                    Text(label, color = Accent, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(anime.title, fontSize = 12.sp, maxLines = 2, lineHeight = 16.sp, overflow = TextOverflow.Ellipsis)
+                    Text(label, modifier = Modifier.padding(top = 7.dp), color = Accent, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(anime.title, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -53,7 +52,7 @@ internal fun AiringCountdown(anime: Anime) {
         while (value > 0) { delay(30_000); value = at - System.currentTimeMillis() / 1000 }
     }
     if (remaining > 0) Text("Серия $episode через ${remaining / 86400} д ${remaining / 3600 % 24} ч ${remaining / 60 % 60} мин",
-        color = Accent, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
+        color = Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(vertical = 6.dp))
 }
 
 internal fun personalPicks(snapshot: WatchSnapshot, cards: List<Anime>): List<Pair<String, Anime>> {

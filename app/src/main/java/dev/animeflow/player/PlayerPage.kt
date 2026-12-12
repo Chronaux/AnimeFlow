@@ -18,7 +18,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -32,7 +32,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
@@ -42,10 +41,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import dev.animeflow.data.*
-import dev.animeflow.ui.Accent
-import dev.animeflow.ui.Muted
-import dev.animeflow.ui.PageBg
-import dev.animeflow.ui.SurfaceOne
+import dev.animeflow.ui.*
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -132,13 +128,13 @@ fun PlayerPage(
                 PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", { if (fullscreen) fullscreen = false else onBack() },
                     modifier = Modifier.align(Alignment.TopStart).padding(4.dp))
                 Column(Modifier.padding(horizontal = 52.dp, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Default.ErrorOutline, null, tint = Accent, modifier = Modifier.size(28.dp))
+                    Icon(Icons.Default.ErrorOutline, null, tint = Warning, modifier = Modifier.size(28.dp))
                     Spacer(Modifier.height(8.dp))
                     Text(error.orEmpty(), color = Muted, fontSize = 12.sp, maxLines = 3,
                         overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(8.dp))
                     FilledTonalButton(onClick = model::retry,
-                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = SurfaceOne,
+                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = Selection,
                             contentColor = Accent)) {
                         Icon(Icons.Default.Refresh, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(7.dp)); Text("Повторить")
@@ -166,9 +162,9 @@ fun PlayerPage(
         if (!fullscreen && nextCountdown != null && followingEpisode != null) {
             Row(Modifier.fillMaxWidth().background(SurfaceOne).padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text("Следующая серия через ${nextCountdown} с", modifier = Modifier.weight(1f), fontSize = 12.sp)
+                Text("Следующая серия через ${nextCountdown} с", modifier = Modifier.weight(1f), color = Ink, fontSize = 12.sp)
                 TextButton(onClick = model.controller::cancelNext) { Text("Отмена") }
-                TextButton(onClick = { onEpisodeChange(followingEpisode) }) { Text("Перейти") }
+                Button(onClick = { onEpisodeChange(followingEpisode) }, shape = RadiusSmall) { Text("Перейти") }
             }
         }
         if (!fullscreen) PlayerEpisodes(
@@ -184,21 +180,22 @@ fun PlayerPage(
         )
     }
     if (episodeSheet) ModalBottomSheet(onDismissRequest = { episodeSheet = false },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = PageBg) {
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), shape = SheetShape, containerColor = PageBg) {
         PlayerEpisodes(anime.title, episode, episodeList, loadingEpisodes, episodeError,
             watch.progress,
             onSelect = { episodeSheet = false; if (it.number != episode.number) onEpisodeChange(it) },
             onRetry = model.controller::loadEpisodes, modifier = Modifier.fillMaxWidth().weight(1f),
             anime = anime, blur = watch.profile.blur)
     }
-    if (serverSheet) ModalBottomSheet(onDismissRequest = { serverSheet = false }, containerColor = SurfaceOne) {
-        Text("Источники просмотра", Modifier.padding(20.dp), fontSize = 20.sp)
+    if (serverSheet) ModalBottomSheet(onDismissRequest = { serverSheet = false }, shape = SheetShape, containerColor = SurfaceOne) {
+        FlowTitle("Источники просмотра", Modifier.padding(horizontal = 20.dp), servers.size)
         Column(Modifier.navigationBarsPadding().verticalScroll(rememberScrollState())) {
             TextButton(onClick = model.controller::scanAll, enabled = !state.scanningAll) {
                 Text(if (state.scanningAll) "Ищем серверы…" else "Проверить все серверы")
             }
             servers.forEach { candidate ->
                 ListItem(headlineContent = { Text(candidate.server) },
+                    leadingContent = { Icon(Icons.Default.Dns, null, tint = Accent) },
                     supportingContent = { Text(serverDetails(candidate)) },
                     modifier = Modifier.clickable { model.controller.select(candidate); serverSheet = false },
                     colors = ListItemDefaults.colors(containerColor = SurfaceOne))
@@ -507,7 +504,7 @@ internal fun EmbeddedPlayer(
         )
         if (locked) {
             IconButton(onClick = { locked = false; interact() },
-                modifier = Modifier.align(Alignment.CenterEnd).padding(16.dp).background(Color.Black.copy(alpha = .65f), RoundedCornerShape(28.dp))) {
+                modifier = Modifier.align(Alignment.CenterEnd).padding(16.dp).background(OnVideo, CircleShape)) {
                 Icon(Icons.Default.LockOpen, "Разблокировать управление", tint = Color.White)
             }
         } else key(exo) { PlayerGestureSurface(
@@ -541,7 +538,10 @@ internal fun EmbeddedPlayer(
         if (profile.skipHints && !locked && !settingsMenu && !controlsVisible) {
             intervals.firstOrNull { positionMs >= it.start && positionMs < it.end - 500 }?.let { interval ->
                 FilledTonalButton(onClick = { exo.seekTo(interval.end); positionMs = interval.end },
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp)) { Text(interval.kind.label) }
+                    shape = RadiusMedium, colors = ButtonDefaults.filledTonalButtonColors(containerColor = OnVideo,
+                        contentColor = Accent), modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp)) {
+                    Text(interval.kind.label)
+                }
             }
         }
         androidx.compose.animation.AnimatedVisibility(visible = !locked && (controlsVisible || settingsMenu),
@@ -579,7 +579,7 @@ internal fun EmbeddedPlayer(
             })
             if (settingsMenu) ModalBottomSheet(
                 onDismissRequest = { settingsMenu = false }, sheetState = settingsSheet,
-                containerColor = SurfaceOne, contentColor = Color.White
+                shape = SheetShape, containerColor = SurfaceOne, contentColor = Ink
             ) {
                 Column(Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()).navigationBarsPadding()) {
                 Text(when (settingsSection) {
@@ -591,53 +591,53 @@ internal fun EmbeddedPlayer(
                     "captionStyle" -> "Размер субтитров"
                     "skip" -> "Пропуски AniSkip"
                     else -> "Настройки плеера"
-                }, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                }, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.titleLarge)
                 if (settingsSection == "root") {
                     DropdownMenuItem(
                         text = { Text("Сервер · ${stream.server}") },
-                        leadingIcon = { Icon(Icons.Default.Dns, null) },
+                        leadingIcon = { Icon(Icons.Default.Dns, null, tint = Iris) },
                         onClick = { settingsSection = "servers" },
                         enabled = availableServers.isNotEmpty()
                     )
                     DropdownMenuItem(
                         text = { Text("Субтитры · " +
                             if (stream.hardSub) "Встроенные в видео" else if (textDisabled) "Выкл." else if (subtitles.isNotEmpty()) "Доступны" else "Не найдены") },
-                        leadingIcon = { Icon(Icons.Default.Subtitles, null) },
+                        leadingIcon = { Icon(Icons.Default.Subtitles, null, tint = Iris) },
                         onClick = { settingsSection = "subs" }
                     )
                     DropdownMenuItem(
                         text = { Text("Качество · $qualityLabel") },
-                        leadingIcon = { Icon(Icons.Default.HighQuality, null) },
+                        leadingIcon = { Icon(Icons.Default.HighQuality, null, tint = Iris) },
                         onClick = { settingsSection = "quality" }
                     )
                     DropdownMenuItem(
                         text = { Text("Аудио · ${audios.size} дорожек") },
-                        leadingIcon = { Icon(Icons.Default.Language, null) },
+                        leadingIcon = { Icon(Icons.Default.Language, null, tint = Iris) },
                         onClick = { settingsSection = "audio" }
                     )
                     DropdownMenuItem(
                         text = { Text("Размер субтитров · ${subtitleSize}%") },
-                        leadingIcon = { Icon(Icons.Default.FormatSize, null) },
+                        leadingIcon = { Icon(Icons.Default.FormatSize, null, tint = Iris) },
                         onClick = { settingsSection = "captionStyle" }
                     )
                     DropdownMenuItem(
                         text = { Text("Скорость · ${speed}x") },
-                        leadingIcon = { Icon(Icons.Default.Speed, null) },
+                        leadingIcon = { Icon(Icons.Default.Speed, null, tint = Iris) },
                         onClick = { settingsSection = "speed" }
                     )
                     DropdownMenuItem(text = { Text("Пропуски AniSkip") },
-                        leadingIcon = { Icon(Icons.Default.FastForward, null) },
+                        leadingIcon = { Icon(Icons.Default.FastForward, null, tint = Iris) },
                         onClick = { settingsSection = "skip" })
                     DropdownMenuItem(text = { Text("Заблокировать управление") },
-                        leadingIcon = { Icon(Icons.Default.Lock, null) },
+                        leadingIcon = { Icon(Icons.Default.Lock, null, tint = Iris) },
                         onClick = { settingsMenu = false; controlsVisible = false; locked = true })
                 } else {
                     DropdownMenuItem(
                         text = { Text("Назад к настройкам") },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Iris) },
                         onClick = { settingsSection = "root" }
                     )
-                    HorizontalDivider()
+                    HorizontalDivider(color = Hairline)
                     when (settingsSection) {
                         "skip" -> {
                             DropdownMenuItem(text = { Text("Показывать кнопку пропуска") },
@@ -672,7 +672,7 @@ internal fun EmbeddedPlayer(
                                     },
                                     trailingIcon = {
                                         if (stream.key == candidate.key)
-                                            Icon(Icons.Default.Check, null)
+                                            Icon(Icons.Default.Check, null, tint = Accent)
                                     },
                                     onClick = {
                                         settingsMenu = false
@@ -695,7 +695,7 @@ internal fun EmbeddedPlayer(
                             DropdownMenuItem(
                                 text = { Text("Выкл.") }, enabled = !stream.hardSub,
                                 trailingIcon = {
-                                    if (textDisabled) Icon(Icons.Default.Check, null)
+                                    if (textDisabled) Icon(Icons.Default.Check, null, tint = Accent)
                                 },
                                 onClick = {
                                     textDisabled = true
@@ -720,7 +720,7 @@ internal fun EmbeddedPlayer(
                                         if (!textDisabled &&
                                             selectedSubtitle?.group == sub.group &&
                                             selectedSubtitle.index == sub.index) {
-                                            Icon(Icons.Default.Check, null)
+                                            Icon(Icons.Default.Check, null, tint = Accent)
                                         }
                                     },
                                     onClick = {
@@ -737,7 +737,7 @@ internal fun EmbeddedPlayer(
                             DropdownMenuItem(
                                 text = { Text("Авто · адаптивное") },
                                 trailingIcon = {
-                                    if (qualityLabel == "Авто") Icon(Icons.Default.Check, null)
+                                    if (qualityLabel == "Авто") Icon(Icons.Default.Check, null, tint = Accent)
                                 },
                                 onClick = {
                                     selectVideoQuality(exo, null)
@@ -751,7 +751,7 @@ internal fun EmbeddedPlayer(
                                 DropdownMenuItem(
                                     text = { Text(quality.label) },
                                     trailingIcon = {
-                                        if (qualityLabel == quality.label) Icon(Icons.Default.Check, null)
+                                        if (qualityLabel == quality.label) Icon(Icons.Default.Check, null, tint = Accent)
                                     },
                                     onClick = {
                                         selectVideoQuality(exo, quality)
@@ -774,7 +774,7 @@ internal fun EmbeddedPlayer(
                                     text = { Text(audio.label) },
                                     trailingIcon = {
                                         if (audio.group.isTrackSelected(audio.index)) {
-                                            Icon(Icons.Default.Check, null)
+                                            Icon(Icons.Default.Check, null, tint = Accent)
                                         }
                                     },
                                     onClick = {
@@ -794,7 +794,7 @@ internal fun EmbeddedPlayer(
                             listOf(75, 100, 125, 150).forEach { value ->
                                 DropdownMenuItem(
                                     text = { Text("${value}%") },
-                                    trailingIcon = { if (subtitleSize == value) Icon(Icons.Default.Check, null) },
+                                    trailingIcon = { if (subtitleSize == value) Icon(Icons.Default.Check, null, tint = Accent) },
                                     onClick = {
                                         subtitleSize = value
                                         store.setSubtitleSize(value)
@@ -808,7 +808,7 @@ internal fun EmbeddedPlayer(
                                 DropdownMenuItem(
                                     text = { Text("${value}x") },
                                     trailingIcon = {
-                                        if (speed == value) Icon(Icons.Default.Check, null)
+                                        if (speed == value) Icon(Icons.Default.Check, null, tint = Accent)
                                     },
                                     onClick = {
                                         speed = value
@@ -831,16 +831,16 @@ internal fun EmbeddedPlayer(
 
         if (fullscreen && autoNextRemaining != null) {
             Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                color = SurfaceOne, shape = RoundedCornerShape(12.dp)) {
+                color = SurfaceOne, shape = RadiusMedium) {
                 Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Следующая серия через ${autoNextRemaining} с",
                         modifier = Modifier.weight(1f), fontSize = 13.sp)
                     TextButton(onClick = onCancelAutoNext) { Text("Отмена") }
-                    TextButton(onClick = onPlayNextNow) { Text("Смотреть") }
+                    Button(onClick = onPlayNextNow, shape = RadiusSmall) { Text("Смотреть") }
                 }
             }
         }
-        if (!fullscreen) Row(Modifier.fillMaxWidth().clickable {
+        if (!fullscreen) Row(Modifier.fillMaxWidth().background(SurfaceOne).clickable {
             interact(); settingsSection = "servers"; settingsMenu = true
         }.padding(horizontal = 12.dp, vertical = 9.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -850,7 +850,7 @@ internal fun EmbeddedPlayer(
             val info = listOfNotNull(videoHeight.takeIf { it > 0 }?.let { "${it}p" },
                 selectedAudio?.language?.takeIf { it.isNotBlank() }?.uppercase(),
                 if (stream.hardSub) "Встроенные субтитры" else if (selectedSubtitle != null && !textDisabled) selectedSubtitle.label else "Субтитры: выкл.")
-            Text(info.joinToString(" · "), fontSize = 11.sp, color = Muted,
+            Text(info.joinToString(" · "), fontSize = 11.sp, color = Iris,
                 modifier = Modifier.widthIn(max = 190.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (!fullscreen && playbackError != null) {

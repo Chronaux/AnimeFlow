@@ -3,7 +3,7 @@ package dev.animeflow.player
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -48,11 +48,11 @@ internal fun MiniPlayer(modifier: Modifier, model: PlayerViewModel, state: Playb
     val failed = state.phase == PlaybackPhase.FAILED
     val following = state.episodes.consecutive(episode)
     Surface(modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).height(70.dp),
-        shape = RoundedCornerShape(14.dp), color = SurfaceTwo, shadowElevation = 6.dp) {
+        shape = RadiusMedium, color = SurfaceOne, border = BorderStroke(1.dp, Hairline), shadowElevation = 6.dp) {
         Box {
             Row(Modifier.fillMaxSize().clickable(onClickLabel = "Развернуть плеер", onClick = expand)
                 .padding(start = 6.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.width(100.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(9.dp))
+                Box(Modifier.width(100.dp).aspectRatio(16f / 9f).clip(RadiusSmall)
                     .background(Color.Black), contentAlignment = Alignment.Center) {
                     if (exo != null && !failed && state.stream != null) {
                         AndroidView(factory = { PlayerView(it).apply {
@@ -61,7 +61,7 @@ internal fun MiniPlayer(modifier: Modifier, model: PlayerViewModel, state: Playb
                         } },
                             modifier = Modifier.fillMaxSize(), onRelease = { it.player = null },
                             update = { it.player = exo; it.keepScreenOn = playing })
-                    } else if (failed) Icon(Icons.Default.ErrorOutline, null)
+                    } else if (failed) Icon(Icons.Default.ErrorOutline, null, tint = Warning)
                     else CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                 }
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
@@ -70,25 +70,24 @@ internal fun MiniPlayer(modifier: Modifier, model: PlayerViewModel, state: Playb
                         failed -> "Ошибка загрузки"
                         state.nextCountdown != null -> "Далее через ${state.nextCountdown} с"
                         else -> "Серия $episode"
-                    }, color = Muted, fontSize = 12.sp, maxLines = 1)
+                    }, color = if (failed) Warning else Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 when {
                     failed -> IconButton(onClick = model::retry) { Icon(Icons.Default.Refresh, "Повторить") }
                     state.ended && following != null -> IconButton(onClick = { next(following) }) {
-                        Icon(Icons.Default.SkipNext, "Следующая серия")
+                        Icon(Icons.Default.SkipNext, "Следующая серия", tint = Accent)
                     }
                     else -> IconButton(enabled = exo != null, onClick = {
                         if (state.ended) { model.controller.replay(); exo?.seekTo(0); exo?.play() }
                         else if (playing) exo?.pause() else exo?.play()
                     }) {
                         Icon(if (state.ended) Icons.Default.Replay else if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            if (state.ended) "Сначала" else if (playing) "Пауза" else "Воспроизвести")
+                            if (state.ended) "Сначала" else if (playing) "Пауза" else "Воспроизвести", tint = if (exo != null) Accent else Muted)
                     }
                 }
                 IconButton(onClick = close) { Icon(Icons.Default.Close, "Закрыть плеер") }
             }
-            LinearProgressIndicator(progress = { progress }, modifier = Modifier.align(Alignment.BottomCenter)
-                .fillMaxWidth().height(2.dp), color = Accent, trackColor = Color.White.copy(alpha = .14f))
+            FlowProgress(progress, Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp))
         }
     }
 }

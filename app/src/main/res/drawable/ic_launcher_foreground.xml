@@ -1,7 +1,3 @@
-<?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FF4554" android:pathData="M24,18 L84,18 Q92,18 92,26 L92,82 Q92,90 84,90 L24,90 Q16,90 16,82 L16,26 Q16,18 24,18 Z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M42,33 L42,75 L76,54 Z" />
-</vector>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/af_mark" android:insetLeft="25%" android:insetRight="25%"
+    android:insetTop="31.25%" android:insetBottom="31.25%" />

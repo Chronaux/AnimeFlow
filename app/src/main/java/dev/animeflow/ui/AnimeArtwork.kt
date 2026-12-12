@@ -25,6 +25,10 @@ internal fun AnimeWideArtwork(anime: Anime, modifier: Modifier = Modifier) {
     val banner = anime.banner.takeIf { it.isNotBlank() }
     val poster = anime.cover.takeIf { it.isNotBlank() }
     Box(modifier.background(SurfaceOne), contentAlignment = Alignment.Center) {
+        if (banner == null && poster == null) {
+            FlowWaves(Modifier.fillMaxSize())
+            FlowMark(Modifier.size(62.dp, 48.dp))
+        }
         if (banner != null) {
             AsyncImage(
                 model = ImageRequest.Builder(context).data(banner).build(),
@@ -43,7 +47,7 @@ internal fun AnimeWideArtwork(anime: Anime, modifier: Modifier = Modifier) {
             AnimePoster(anime, Modifier.fillMaxHeight(.94f).aspectRatio(2f / 3f).catalogPoster(anime.id))
         }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
-            Color.Black.copy(alpha = .12f), Color.Transparent, PageBg.copy(alpha = .45f)
+            PageBg.copy(alpha = .32f), Color.Transparent, PageBg.copy(alpha = .92f)
         ))))
         if (banner != null && poster != null) {
             AnimePoster(anime, Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = 10.dp)
@@ -55,12 +59,16 @@ internal fun AnimeWideArtwork(anime: Anime, modifier: Modifier = Modifier) {
 @Composable
 internal fun AnimePoster(anime: Anime, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    var failed by remember(anime.cover) { mutableStateOf(false) }
-    val artwork = anime.cover.takeUnless { failed || it.isBlank() } ?: anime.banner
-    Box(modifier.aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(SurfaceOne)) {
-        if (artwork.isNotBlank()) AsyncImage(
+    val choices = remember(anime.cover, anime.banner) { listOf(anime.cover, anime.banner).filter { it.isNotBlank() }.distinct() }
+    var index by remember(choices) { mutableIntStateOf(0) }
+    val artwork = choices.getOrNull(index)
+    Box(modifier.aspectRatio(2f / 3f).clip(RadiusSmall).background(SurfaceTwo), contentAlignment = Alignment.Center) {
+        if (artwork == null) {
+            FlowWaves(Modifier.fillMaxWidth().fillMaxHeight(.46f))
+            FlowMark(Modifier.fillMaxWidth(.39f).aspectRatio(4f / 3f))
+        } else AsyncImage(
             model = remember(context, artwork) { ImageRequest.Builder(context).data(artwork).crossfade(160).build() },
-            onError = { failed = true },
+            onError = { index++ },
             contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize()

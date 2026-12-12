@@ -17,11 +17,12 @@ import java.io.File
 class AppNavigationTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
-    private fun screenshot(name: String) {
+    private fun screenshot(name: String, fullWindow: Boolean = false) {
         compose.waitForIdle()
         val dir = File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null),"player-ui")
         dir.mkdirs()
-        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        val bitmap = if (fullWindow) InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+            else compose.onRoot().captureToImage().asAndroidBitmap()
         File(dir,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
         bitmap.recycle()
     }
@@ -42,9 +43,16 @@ class AppNavigationTest {
         screenshot("app-library")
         compose.onNodeWithContentDescription("Данные и настройки").performClick()
         compose.onNodeWithText("Разделы главной").assertExists()
+        screenshot("library-settings", fullWindow = true)
         compose.onNodeWithText("Готово").performClick()
         compose.onNodeWithText("Главная").performClick()
         compose.onNodeWithText("AnimeFlow").assertExists()
+        compose.onNodeWithContentDescription("Показать сетку").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("Показать ленту").fetchSemanticsNodes().isNotEmpty()
+        }
+        screenshot("app-grid")
+        compose.onNodeWithContentDescription("Показать ленту").performClick()
     }
     @Test fun searchQueryAndLibraryTabSurviveActivityRecreation() {
         compose.waitUntil(timeoutMillis = 15_000) {

@@ -5,6 +5,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -45,13 +46,17 @@ fun AnimeFlowApp() {
     val ready by store.ready.collectAsStateWithLifecycle()
     val storageError by store.storageError.collectAsStateWithLifecycle()
     if (!ready) {
-        Column(Modifier.fillMaxSize().systemBarsPadding(), verticalArrangement = Arrangement.Center) {
-            if (storageError == null) LoadingSection("Подготавливаем библиотеку…")
+        Column(Modifier.fillMaxSize().systemBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center) {
+            FlowMark(Modifier.size(96.dp, 72.dp))
+            if (storageError == null) LinearProgressIndicator(Modifier.width(90.dp).padding(top = 24.dp).height(3.dp),
+                color = Accent, trackColor = SurfaceTwo)
             else RetrySection(storageError!!) { store.retryStorage() }
         }
         return
     }
     if (storageError != null) AlertDialog(onDismissRequest = {},
+        icon = { Icon(Icons.Default.ErrorOutline, null, tint = Warning) },
         title = { Text("Не удалось сохранить данные") }, text = { Text(storageError!!) },
         confirmButton = { TextButton(onClick = { store.retryStorage() }) { Text("Повторить") } })
     val repo = container.catalog
@@ -106,17 +111,7 @@ fun AnimeFlowApp() {
             else ScaffoldDefaults.contentWindowInsets,
         bottomBar = {
             if (page == Page.Home || page == Page.Favorites || page == Page.Search) {
-                NavigationBar(containerColor = PageBg, tonalElevation = 0.dp) {
-                    NavigationBarItem(selected = page == Page.Home, onClick = { appModel.tab(Page.Home) },
-                        icon = { Icon(Icons.Default.Home, null) }, label = { Text("Главная", fontSize = 11.sp) },
-                        colors = NavigationBarItemDefaults.colors(indicatorColor = SurfaceTwo, selectedIconColor = Color.White))
-                    NavigationBarItem(selected = page == Page.Search, onClick = { appModel.tab(Page.Search) },
-                        icon = { Icon(Icons.Default.Search, null) }, label = { Text("Поиск", fontSize = 11.sp) },
-                        colors = NavigationBarItemDefaults.colors(indicatorColor = SurfaceTwo, selectedIconColor = Color.White))
-                    NavigationBarItem(selected = page == Page.Favorites, onClick = { appModel.tab(Page.Favorites) },
-                        icon = { Icon(Icons.Default.VideoLibrary, null) }, label = { Text("Библиотека", fontSize = 11.sp) },
-                        colors = NavigationBarItemDefaults.colors(indicatorColor = SurfaceTwo, selectedIconColor = Color.White))
-                }
+                CatalogNavigation(page, appModel::tab)
             }
         }
     ) { padding ->
@@ -165,3 +160,25 @@ fun AnimeFlowApp() {
     UpdatePromptHost(updateCheckRequest, automaticPromptAllowed = navigation.player == null && resuming == null)
 }
 
+@Composable
+private fun CatalogNavigation(page: Page, navigate: (Page) -> Unit) {
+    val colors = NavigationBarItemDefaults.colors(
+        selectedIconColor = Accent, selectedTextColor = Accent, indicatorColor = Selection,
+        unselectedIconColor = Muted, unselectedTextColor = Muted)
+    Column {
+        HorizontalDivider(color = Hairline, thickness = .5.dp)
+        NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
+            listOf(Page.Home, Page.Search, Page.Favorites).forEach { tab ->
+                val selected = page == tab
+                val label = when (tab) { Page.Home -> "Главная"; Page.Search -> "Поиск"; else -> "Библиотека" }
+                val icon = when (tab) {
+                    Page.Home -> if (selected) Icons.Filled.Home else Icons.Outlined.Home
+                    Page.Search -> Icons.Outlined.Search
+                    else -> if (selected) Icons.Filled.VideoLibrary else Icons.Outlined.VideoLibrary
+                }
+                NavigationBarItem(selected = selected, onClick = { navigate(tab) }, icon = { Icon(icon, null) },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1) }, colors = colors)
+            }
+        }
+    }
+}

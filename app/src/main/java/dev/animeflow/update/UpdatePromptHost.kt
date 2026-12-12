@@ -1,6 +1,10 @@
 package dev.animeflow.update
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import dev.animeflow.BuildConfig
+import dev.animeflow.ui.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -82,19 +86,19 @@ fun UpdatePromptHost(checkRequest: Int, automaticPromptAllowed: Boolean = true) 
     if (available != null && (automaticPromptAllowed || manualPrompt || downloading || apk != null)) {
         AlertDialog(
             onDismissRequest = { if (!downloading) deferUpdate() },
-            title = { Text("Доступно обновление · ${available.versionName}") },
+            icon = { FlowMark(Modifier.size(48.dp, 36.dp)) },
+            containerColor = SurfaceOne,
+            title = { Text("AnimeFlow ${available.versionName}", style = MaterialTheme.typography.headlineSmall) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (available.notes.isNotBlank()) Text(available.notes)
-                    Text("Текущая версия: ${UpdateRepository.installedVersion(context)} (код сборки)")
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Доступно обновление · установлена ${BuildConfig.VERSION_NAME}", color = Accent,
+                        style = MaterialTheme.typography.labelMedium)
+                    if (available.notes.isNotBlank()) Text(available.notes, color = Ink)
                     when {
                         downloading -> {
-                            Text("Скачивание APK: ${if (downloadProgress >= 0) "$downloadProgress%" else "подключение…"}")
+                            Text("Скачивание APK · ${if (downloadProgress >= 0) "$downloadProgress%" else "подключение…"}")
                             if (downloadProgress >= 0) {
-                                LinearProgressIndicator(
-                                    progress = { downloadProgress / 100f },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                FlowProgress(downloadProgress / 100f, Modifier.fillMaxWidth().height(5.dp))
                             } else {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
@@ -105,15 +109,14 @@ fun UpdatePromptHost(checkRequest: Int, automaticPromptAllowed: Boolean = true) 
                         apk != null ->
                             Text("Загрузка проверена по SHA-256. Android запросит подтверждение установки.")
                         else ->
-                            Text("APK загрузится из публичного GitHub Releases. " +
-                                "Обновление не затронет избранное, если подпись установленных " +
-                                "версий совпадает.")
+                            Text("Приложение скачает APK с GitHub и проверит файл и подпись. История и избранное сохранятся.",
+                                style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
             confirmButton = {
-                TextButton(
-                    enabled = !downloading,
+                Button(
+                    shape = RadiusMedium, enabled = !downloading,
                     onClick = {
                         if (apk == null) {
                             downloading = true
@@ -157,8 +160,10 @@ fun UpdatePromptHost(checkRequest: Int, automaticPromptAllowed: Boolean = true) 
     if (message != null) {
         AlertDialog(
             onDismissRequest = { info = null },
-            title = { Text("Обновления AnimeFlow") },
-            text = { Text(message) },
+            icon = { FlowMark(Modifier.size(48.dp, 36.dp)) },
+            containerColor = SurfaceOne,
+            title = { Text("Обновления AnimeFlow", style = MaterialTheme.typography.titleLarge) },
+            text = { Text(message, Modifier.verticalScroll(rememberScrollState()), color = Ink) },
             confirmButton = {
                 TextButton(onClick = { info = null }) { Text("Понятно") }
             }
