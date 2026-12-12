@@ -6,7 +6,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Optional independent catalog of source providers. The remote service can fail or
@@ -29,13 +28,13 @@ internal class AnivexaSource(
         "animedunya", "senshi"
     ) + batches.flatten()
     private data class CacheEntry(val expiresAt: Long, val value: JSONObject)
-    private val episodesCache = ConcurrentHashMap<String, CacheEntry>()
+    private val episodesCache = BoundedCache<String, CacheEntry>(128)
     private val indexMutex = KeyedMutex<String>()
-    private val recentErrors = ConcurrentHashMap<String, Long>()
+    private val recentErrors = BoundedCache<String, Long>(128)
 
     fun invalidate(id: Int) {
-        episodesCache.keys.removeAll { it.startsWith("$id:") }
-        recentErrors.keys.removeAll { it.startsWith("$id:") }
+        episodesCache.removeIf { it.startsWith("$id:") }
+        recentErrors.removeIf { it.startsWith("$id:") }
     }
 
     private suspend fun index(anilistId: Int, provider: String): JSONObject {
@@ -56,12 +55,10 @@ internal class AnivexaSource(
                 request("$base/episodes/$route/$anilistId?map=false")
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (error: Exception) {
-                if (recentErrors.size > 128) recentErrors.clear()
                 recentErrors[key] = System.currentTimeMillis() + 10_000
                 throw error
             }
             recentErrors.remove(key)
-            if (episodesCache.size >= 128) episodesCache.clear()
             episodesCache[key] =
                 CacheEntry(System.currentTimeMillis() + 5 * 60_000, response)
             response
@@ -203,7 +200,10 @@ internal class AnivexaSource(
             uri.scheme.equals("https", true) && !uri.host.isNullOrBlank() &&
                 !uri.host.equals("localhost", true) &&
                 !uri.host.endsWith(".local", true) &&
-                uri.host != "127.0.0.1" && uri.host != "0.0.0.0" &&
+                uri.host.trimEnd('.').lowercase().let { h ->
+                    !h.contains(':') && !h.matches(Regex("[0-9.]+")) &&
+                        h != "localhost" && !h.endsWith(".local") && !h.endsWith(".localhost")
+                } &&
                 uri.userInfo == null
         } catch (_: Exception) { false }
 

@@ -7,7 +7,6 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Rank by real HLS manifest time-to-first-response, not ICMP or API latency.
@@ -20,7 +19,7 @@ internal object StreamRanking {
             it.language.startsWith("en-", true) || it.label.contains("english", true)
     }
 
-    fun rank(streams: List<StreamInfo>): List<StreamInfo> =
+    fun rank(streams: List<StreamInfo>, score: (StreamInfo) -> Double = { 0.0 }): List<StreamInfo> =
         streams.groupBy { it.key }.values.map { variants ->
             val preferred = variants.sortedWith(compareByDescending<StreamInfo>(::hasEnglish)
                 .thenBy { it.hardSub }.thenByDescending { it.latencyMs != null }
@@ -36,6 +35,7 @@ internal object StreamRanking {
                 .thenByDescending { VideoQuality.tier(it.maxVideoHeight) }
                 .thenByDescending(::hasEnglish)
                 .thenBy { it.hardSub }
+                .thenByDescending(score)
                 .thenBy { it.latencyMs ?: Long.MAX_VALUE }
         )
 
@@ -43,7 +43,7 @@ internal object StreamRanking {
         rank(streams.filter { it.latencyMs != null })
 
     private data class Probe(val result: StreamProbe?, val expiresAt: Long)
-    private val cache = ConcurrentHashMap<String, Probe>()
+    private val cache = BoundedCache<String, Probe>(256)
 
     private val permits = Semaphore(6)
     private val locks = KeyedMutex<String>()
@@ -56,7 +56,7 @@ internal object StreamRanking {
         measure: (suspend (StreamInfo) -> Long?)? = null,
         onVerified: (StreamInfo) -> Unit = {}
     ): List<StreamInfo> = supervisorScope {
-        val measured = rank(streams).take(16).map { candidate -> async {
+        val measured = rank(streams).filter { it.validUntil(System.currentTimeMillis()) > System.currentTimeMillis() }.take(16).map { candidate -> async {
             val key = key(candidate)
             // Waiting for an identical in-flight probe does not occupy a network permit.
             val probe = locks.withLock(key) {
@@ -72,12 +72,8 @@ internal object StreamRanking {
                         } }
                         catch (cancel: CancellationException) { throw cancel }
                         catch (_: Exception) { null }
-                        if (cache.size > 256) {
-                            cache.entries.removeAll { it.value.expiresAt < now }
-                            if (cache.size > 256) cache.clear()
-                        }
                         cache[key] = Probe(response,
-                            System.currentTimeMillis() + if (response != null) 90_000 else 15_000)
+                            if (response != null) candidate.validUntil(now) else now + 15_000)
                         response
                     }
                 }

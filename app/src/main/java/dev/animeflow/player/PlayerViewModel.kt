@@ -21,7 +21,17 @@ class PlayerViewModel(context: Context, sources: PlaybackSources, private val st
         }
         override fun ended() = controller.ended()
         override fun failed(stream: StreamInfo, kind: PlaybackFailureKind) = controller.failure(stream, kind)
-        override fun firstFrame() { firstFrameTiming?.invoke(); firstFrameTiming = null }
+        override fun firstFrame() {
+            controller.firstFrame()
+            firstFrameTiming?.invoke()
+            firstFrameTiming = null
+        }
+        override fun rebuffer(stream: StreamInfo, elapsed: Long) {
+            metrics.sample("rebuffer", elapsed)
+            if (elapsed >= 1000) sources.report(stream, stall = true)
+        }
+        override fun progress(position: Long, duration: Long, buffered: Long, speed: Float, playing: Boolean, unmetered: Boolean) =
+            controller.progress(position, duration, buffered, speed, playing, unmetered)
     })
     init {
         viewModelScope.launch {
@@ -36,7 +46,8 @@ class PlayerViewModel(context: Context, sources: PlaybackSources, private val st
     fun open(request: PlaybackRequest) {
         if (state.value.request != request) {
             engine.clear()
-            firstFrameTiming = metrics.start("play_to_first_frame")
+            firstFrameTiming = metrics.start(if (state.value.request?.anime?.id == request.anime.id)
+                "episode_to_first_frame" else "play_to_first_frame")
         }
         controller.open(request)
     }

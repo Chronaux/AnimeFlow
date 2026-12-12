@@ -9,11 +9,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
 
 private val ANILIST_CARD_FIELDS = """
     id idMal title { english romaji } coverImage { extraLarge large } bannerImage
-    seasonYear averageScore episodes genres
+    seasonYear averageScore episodes genres status format duration
 """.trimIndent()
 
 private val ANILIST_MEDIA_FIELDS = """
@@ -81,12 +80,12 @@ class AniListRepository(
     }
 ) {
     private data class Cache(val until: Long, val items: List<Anime>)
-    private val discoverCache = ConcurrentHashMap<String, Cache>()
-    private val detailCache = ConcurrentHashMap<Int, Pair<Long, Anime>>()
+    private val discoverCache = BoundedCache<String, Cache>(48)
+    private val detailCache = BoundedCache<Int, Pair<Long, Anime>>(128)
     private val discoverLocks = Array(32) { Mutex() }
     private val detailLocks = Array(32) { Mutex() }
-    private val cardCache = ConcurrentHashMap<Int, Pair<Long, Anime>>()
-    private val morePages = ConcurrentHashMap<String, Boolean>()
+    private val cardCache = BoundedCache<Int, Pair<Long, Anime>>(512)
+    private val morePages = BoundedCache<String, Boolean>(128)
     private fun key(search: String, popular: Boolean, page: Int = 1,
         genre: String? = null, year: Int? = null, status: String? = null) =
         "${search.trim().lowercase(Locale.ROOT)}:${search.isBlank() && popular}:$page:${genre.orEmpty()}:$year:${status.orEmpty()}"
@@ -128,7 +127,6 @@ class AniListRepository(
         val pageData = response.getJSONObject("data").getJSONObject("Page")
         val media = pageData.getJSONArray("media")
         val items = (0 until media.length()).mapNotNull { media.optJSONObject(it)?.asAnime() }
-        if (discoverCache.size >= 48) discoverCache.clear()
         discoverCache[key] = Cache(System.currentTimeMillis() + 90_000, items)
         morePages[key] = pageData.optJSONObject("pageInfo")?.optBoolean("hasNextPage") ?: (items.size == 24)
         if (page == 1 && search.isBlank() && genre == null && year == null && status == null) withContext(ioDispatcher) {
@@ -147,8 +145,6 @@ class AniListRepository(
     }
 
     private fun rememberCards(items: List<Anime>) {
-        if (cardCache.size > 512) cardCache.entries.removeAll { it.value.first < System.currentTimeMillis() }
-        if (cardCache.size > 512) cardCache.clear()
         val until = System.currentTimeMillis() + 10 * 60_000
         items.forEach { cardCache[it.id] = until to it }
     }
@@ -160,7 +156,6 @@ class AniListRepository(
             JSONObject().put("query", query).put("variables", JSONObject().put("id", id)))
         failOnGraphqlErrors(response)
         response.optJSONObject("data")?.optJSONObject("Media")?.asAnime()?.also {
-            if (detailCache.size >= 128) detailCache.clear()
             detailCache[id] = (System.currentTimeMillis() + 10 * 60_000) to it
             rememberCards(listOf(it))
         }

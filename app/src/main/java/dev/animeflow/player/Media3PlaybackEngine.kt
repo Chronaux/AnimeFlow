@@ -4,7 +4,8 @@ import android.content.Context
 import android.net.Uri
 import androidx.media3.common.*
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
+import android.net.ConnectivityManager
+import android.os.SystemClock
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -18,6 +19,8 @@ interface PlaybackEvents {
     fun ended() {}
     fun failed(stream: StreamInfo, kind: PlaybackFailureKind) {}
     fun firstFrame() {}
+    fun progress(position: Long, duration: Long, buffered: Long, speed: Float, playing: Boolean, unmetered: Boolean) {}
+    fun rebuffer(stream: StreamInfo, elapsed: Long) {}
 }
 
 /** Owns native resources independently of Compose and the Activity's video surface. Main-thread only. */
@@ -34,9 +37,39 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
     private var resumeWanted = false
     private var sessionVolume = 1f
     private var saving: Job? = null
+    private val network = app.getSystemService(ConnectivityManager::class.java)
+    private var bufferingAt = 0L
+    private var started = false
+    private fun unmetered() = runCatching {
+        network != null && !network.isActiveNetworkMetered &&
+            network.restrictBackgroundStatus != ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+    }.getOrDefault(false)
     private fun startSaving() {
         if (saving?.isActive == true) return
-        saving = scope.launch { while (isActive) { delay(4000); if (player.value?.isPlaying == true) save() } }
+        saving = scope.launch {
+            var ticks = 0
+            while (isActive) {
+                delay(1000)
+                val exo = player.value ?: continue
+                if (!foreground) continue
+                val playing = exo.isPlaying
+                if (playing && ++ticks % 4 == 0) save()
+                val nearEnd = shouldPrepare(exo.currentPosition, exo.duration, exo.bufferedPosition, exo.playbackParameters.speed)
+                events.progress(exo.currentPosition, exo.duration, exo.bufferedPosition,
+                    exo.playbackParameters.speed, playing, nearEnd && playing && unmetered())
+                if (exo.playbackState != Player.STATE_BUFFERING || !exo.playWhenReady) {
+                    bufferingAt = 0L
+                    continue
+                }
+                val now = SystemClock.elapsedRealtime()
+                if (bufferingAt == 0L) bufferingAt = now
+                if (now - bufferingAt >= (if (started) 10_000L else 16_000L)) {
+                    bufferingAt = 0L
+                    save()
+                    stream?.let { events.failed(it, PlaybackFailureKind.NETWORK) }
+                }
+            }
+        }
     }
     private fun item(stream: StreamInfo): MediaItem = MediaItem.Builder().setUri(stream.url)
         .setMimeType(when (stream.format) {
@@ -72,19 +105,27 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
                 .setSelectUndeterminedTextLanguage(false)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, store.subtitleLanguage() == "off").build()
         }
-        val http = OkHttpDataSource.Factory(Http.playbackClient)
-            .setUserAgent("Mozilla/5.0 (Android; AnimeFlow)")
-            .setDefaultRequestProperties(mapOf("Referer" to stream.referer, "Origin" to stream.origin))
+        val http = SegmentCache.factory(stream)
+        val wifi = unmetered()
+        bufferingAt = 0L
+        started = false
         val exo = ExoPlayer.Builder(app).setTrackSelector(selector)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
             .setHandleAudioBecomingNoisy(true).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15_000, 45_000, 1_000, 2_500).build())
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(
+                if (wifi) 18_000 else 12_000, if (wifi) 48_000 else 26_000, 1_000, if (wifi) 2_000 else 3_000).build())
             .setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
         exo.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() { if (player.value === exo) events.firstFrame() }
             override fun onPlaybackStateChanged(state: Int) {
                 if (player.value !== exo) return
-                if (state == Player.STATE_READY) events.ready()
+                if (state == Player.STATE_READY) {
+                    if (started && bufferingAt > 0L) events.rebuffer(stream, SystemClock.elapsedRealtime() - bufferingAt)
+                    started = true
+                    bufferingAt = 0L
+                    events.ready()
+                }
+                if (state == Player.STATE_BUFFERING && exo.playWhenReady) bufferingAt = SystemClock.elapsedRealtime()
                 if (state == Player.STATE_ENDED) { store.markCompleted(animeId, episode); events.ended() }
             }
             override fun onPlayerError(error: PlaybackException) {
@@ -126,6 +167,7 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
     fun onStop() {
         if (!foreground) return
         foreground = false
+        bufferingAt = 0L
         resumeWanted = player.value?.playWhenReady ?: true
         player.value?.pause(); save()
     }

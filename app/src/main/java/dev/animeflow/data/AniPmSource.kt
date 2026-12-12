@@ -3,7 +3,6 @@ package dev.animeflow.data
 import java.net.URI
 import java.net.URLEncoder
 import java.net.URLDecoder
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -20,8 +19,8 @@ internal class AniPmSource(
     private val label = AnivexaSource.name(providerId)
     private val embedBase = "https://embed.settlar.io"
     private data class Cached<T>(val until: Long, val value: T)
-    private val shows = ConcurrentHashMap<Int, Cached<ProviderTitle>>()
-    private val bootstrapCache = ConcurrentHashMap<String, Cached<JSONObject>>()
+    private val shows = BoundedCache<Int, Cached<ProviderTitle>>(96)
+    private val bootstrapCache = BoundedCache<String, Cached<JSONObject>>(128)
     private val locks = KeyedMutex<Int>()
     private val bootstrapLocks = KeyedMutex<String>()
     private fun <T> fresh(entry: Cached<T>?): T? = entry?.takeIf { it.until > System.currentTimeMillis() }?.value
@@ -31,7 +30,7 @@ internal class AniPmSource(
 
     fun invalidate(id: Int) {
         shows.remove(id)
-        bootstrapCache.keys.removeAll { it.startsWith("$id:") }
+        bootstrapCache.removeIf { it.startsWith("$id:") }
     }
 
     suspend fun show(anime: Anime): ProviderTitle? = locks.withLock(anime.id) {
@@ -54,7 +53,6 @@ internal class AniPmSource(
                 catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { continue }
                 if (parseEpisodes(data).isEmpty()) continue
-                if (shows.size > 96) shows.clear()
                 shows[anime.id] = Cached(System.currentTimeMillis() + 10 * 60_000, show)
                 return@withLock show
             }
@@ -72,7 +70,6 @@ internal class AniPmSource(
         val data = request("$base/api/anime/playback-bootstrap/${parts[1]}/${parts[2]}?ep=$episode&lang=sub&routes=e4", headers())
         require(identityMatches(data.optJSONObject("core") ?: JSONObject(), parts[0].toInt(), malId)) { "Ani.pm: другой тайтл" }
         require(data.optString("effectiveLanguage", "sub") == "sub") { "Ani.pm: японская версия недоступна" }
-        if (bootstrapCache.size > 128) bootstrapCache.clear()
         bootstrapCache[key] = Cached(System.currentTimeMillis() + 60_000, data)
         data
         }

@@ -7,6 +7,7 @@ import androidx.room.Room
 import androidx.room.withTransaction
 import dev.animeflow.data.local.*
 import kotlinx.coroutines.*
+import kotlinx.collections.immutable.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 
@@ -14,7 +15,7 @@ import kotlinx.coroutines.flow.*
 data class WatchSnapshot(
     val anime: Map<Int, Anime> = emptyMap(),
     val library: Map<Int, LibraryEntity> = emptyMap(),
-    val progress: Map<Pair<Int, Int>, ProgressEntity> = emptyMap()
+    val progress: PersistentMap<Pair<Int, Int>, ProgressEntity> = persistentMapOf()
 )
 
 private data class PlayerSettings(
@@ -112,7 +113,7 @@ class WatchStore(
         playerSettings = PlayerSettings.read(settings.data.first())
         mutableSnapshot.value = WatchSnapshot(
             dao.anime().mapNotNull { row -> AnimeJson.decode(row.payload)?.let { row.id to it } }.toMap(),
-            dao.library().associateBy { it.animeId }, dao.progress().associateBy { it.animeId to it.episode })
+            dao.library().associateBy { it.animeId }, dao.progress().associateBy { it.animeId to it.episode }.toPersistentMap())
     }
 
     suspend fun awaitReady() { ready.first { it } }
@@ -149,10 +150,17 @@ class WatchStore(
     fun isCompleted(animeId: Int, episode: Int) = snapshot.value.progress[animeId to episode]?.completed == true
     private fun writeProgress(animeId: Int, episode: Int, position: Long, completed: Boolean) {
         val row = ProgressEntity(animeId, episode, position.coerceAtLeast(0), completed)
-        val title = library(animeId).copy(lastEpisode = episode)
-        mutableSnapshot.update { it.copy(progress = it.progress + ((animeId to episode) to row),
-            library = it.library + (animeId to title)) }
-        enqueue { database.withTransaction { dao.putProgress(row); dao.putLibrary(title) } }
+        val previous = library(animeId)
+        val changed = previous.lastEpisode != episode
+        val key = animeId to episode
+        if (!changed && snapshot.value.progress[key] == row) return
+        val title = if (changed) previous.copy(lastEpisode = episode) else previous
+        mutableSnapshot.update { it.copy(progress = it.progress.put(key, row),
+            library = if (changed) it.library + (animeId to title) else it.library) }
+        enqueue {
+            if (changed) database.withTransaction { dao.putProgress(row); dao.putLibrary(title) }
+            else dao.putProgress(row)
+        }
     }
     fun save(animeId: Int, episode: Int, positionMs: Long) =
         writeProgress(animeId, episode, positionMs, isCompleted(animeId, episode))
@@ -184,6 +192,7 @@ class WatchStore(
     }
     private fun updateSettings(transform: (PlayerSettings) -> PlayerSettings) {
         val next = transform(playerSettings)
+        if (next == playerSettings) return
         playerSettings = next
         enqueue { settings.edit { next.write(it) } }
     }

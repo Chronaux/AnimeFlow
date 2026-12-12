@@ -108,7 +108,7 @@ internal fun PlayerEpisodes(
                         }
                     }) { Text("К текущей", color = Color.White, fontSize = 12.sp) }
                     val previous = episodes.lastOrNull { it.number < current.number }
-                    val next = episodes.firstOrNull { it.number > current.number }
+                    val next = episodes.firstOrNull { it.number == current.number + 1 }
                     IconButton(onClick = { previous?.let(select) }, enabled = previous != null) {
                         Icon(Icons.Default.SkipPrevious, "Предыдущая серия")
                     }
@@ -131,7 +131,7 @@ internal fun PlayerEpisodes(
                     focusedContainerColor = SurfaceOne, unfocusedBorderColor = Color.Transparent,
                     focusedBorderColor = SurfaceTwo))
         }
-        if (loading) item(key = "loading") { PlayerLoadingIndicator("Получаем список серий…") }
+        if (loading && episodes.isEmpty()) item(key = "loading") { PlayerLoadingIndicator("Получаем список серий…") }
         if (error != null) item(key = "error") {
             Column { Text(error, color = Muted, fontSize = 13.sp)
                 TextButton(onClick = onRetry) { Icon(Icons.Default.Refresh, null, Modifier.size(16.dp))
@@ -189,7 +189,7 @@ internal fun EpisodeRow(episode: Episode, active: Boolean, position: Long, onSel
 @Composable
 internal fun rememberEpisodeImages(id: Int?, enabled: Boolean): Map<Int, String> = key(id) {
     produceState<Map<Int, String>>(emptyMap(), enabled) {
-        if (enabled && id != null && id > 0) value = EpisodeArt.load(id)
+        if (enabled && id != null && id > 0) value = EpisodeArt.load(id) { value = it }
     }.value
 }
 

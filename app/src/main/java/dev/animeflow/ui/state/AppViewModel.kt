@@ -94,8 +94,10 @@ class AppViewModel(private val saved: SavedStateHandle, val container: AppContai
         container.discovery.open(anime)
         navigate(NavigationState(Page.Detail(anime), navigation.value.page, navigation.value.mini))
     }
-    fun play(anime: Anime, show: ProviderTitle, episode: Episode) =
+    fun play(anime: Anime, show: ProviderTitle, episode: Episode) {
+        container.discovery.stopScan()
         navigate(NavigationState(Page.Player(anime, show, episode), navigation.value.origin))
+    }
     fun next(episode: Episode) = navigate(navigation.value.next(episode))
     fun back() {
         val state = navigation.value

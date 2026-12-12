@@ -59,16 +59,15 @@ internal class SourceMetadataStore(private val persistentDir: File?, private val
         }
     }
 
-    suspend fun storedEpisodes(show: ProviderTitle): List<Episode> = withContext(ioDispatcher) {
+    suspend fun storedEpisodes(show: ProviderTitle, status: String, onStale: (List<Episode>) -> Unit): List<Episode> = withContext(ioDispatcher) {
         runCatching {
             val file = fileFor("episodes", "${show.provider}:${show.slug}")
                 ?: return@withContext emptyList()
             if (!file.exists()) return@withContext emptyList()
             val json = JSONObject(file.readText())
             val now = System.currentTimeMillis()
-            val yearNow = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
-            val ttl = if (show.year != null && show.year < yearNow) 24 * 60 * 60_000L else 4 * 60 * 60_000L
-            if (now - json.optLong("savedAt") > ttl) return@withContext emptyList()
+            val age = now - json.optLong("savedAt")
+            if (age !in 0..7 * 86_400_000L || !json.optBoolean("complete")) return@withContext emptyList()
             val rows = json.optJSONArray("episodes") ?: JSONArray()
             (0 until minOf(rows.length(), 10_000)).mapNotNull { i ->
                 val ep = rows.optJSONObject(i) ?: return@mapNotNull null
@@ -79,6 +78,11 @@ internal class SourceMetadataStore(private val persistentDir: File?, private val
                     ep.optInt("minutes").takeIf { it > 0 },
                     ep.optString("thumbnail").takeIf { it.startsWith("https://") }.orEmpty(),
                     ep.optInt("seconds").takeIf { it > 0 })
+            }.let { saved ->
+                if (age <= episodeTtl(status)) saved else {
+                    if (saved.isNotEmpty()) onStale(saved)
+                    emptyList()
+                }
             }
         }.getOrDefault(emptyList())
     }
@@ -91,11 +95,13 @@ internal class SourceMetadataStore(private val persistentDir: File?, private val
             val rows = JSONArray()
             episodes.forEach { ep -> rows.put(JSONObject().put("number", ep.number)
                 .put("slug", ep.slug).put("title", ep.title).put("minutes", ep.durationMinutes)
-                .put("thumbnail", ep.thumbnail).put("seconds", ep.durationSeconds)) }
-            val json = JSONObject().put("savedAt", System.currentTimeMillis()).put("episodes", rows)
+                .put("thumbnail", ep.thumbnail.takeIf { '?' !in it && '#' !in it }).put("seconds", ep.durationSeconds)) }
+            val json = JSONObject().put("savedAt", System.currentTimeMillis()).put("complete", true).put("episodes", rows)
             val tmp = File(file.path + ".tmp")
             tmp.writeText(json.toString())
             if (!tmp.renameTo(file)) { file.writeText(json.toString()); tmp.delete() }
+            file.parentFile?.listFiles { entry -> entry.extension == "json" }
+                ?.sortedByDescending { it.lastModified() }?.drop(192)?.forEach { it.delete() }
         }
     }
 

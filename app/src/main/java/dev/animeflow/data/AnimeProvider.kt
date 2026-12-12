@@ -1,10 +1,14 @@
 package dev.animeflow.data
 
+data class EpisodeBatch(val rows: List<Episode>, val complete: Boolean = true)
+
 /** Provider IDs and slugs are stable metadata; session URLs are not. */
 interface AnimeProvider {
     val id: String
     suspend fun search(anime: Anime, onResults: suspend (List<ProviderTitle>) -> Unit = {}): List<ProviderTitle>
     suspend fun episodes(show: ProviderTitle): List<Episode>
+    suspend fun episodePages(show: ProviderTitle, preferred: Int, publish: (List<Episode>) -> Unit): EpisodeBatch =
+        EpisodeBatch(episodes(show))
     /** A provider with pagination can resolve the requested episode without loading the entire series. */
     suspend fun episodeForPlayback(show: ProviderTitle, number: Int,
         all: suspend () -> List<Episode>): Episode? = all().firstOrNull { it.number == number }

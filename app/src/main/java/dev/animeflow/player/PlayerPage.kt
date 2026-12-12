@@ -79,7 +79,7 @@ fun PlayerPage(
     val episodeList = state.episodes
     val loadingEpisodes = state.loadingEpisodes
     val episodeError = state.episodeError
-    val followingEpisode = episodeList.firstOrNull { it.number > episode.number }
+    val followingEpisode = episodeList.firstOrNull { it.number == episode.number + 1 }
     LaunchedEffect(state.pendingEpisode) {
         model.controller.consumeNext()?.let(onEpisodeChange)
     }
@@ -148,7 +148,7 @@ fun PlayerPage(
             }
             stream != null -> EmbeddedPlayer(
                 stream!!, anime.id, episode.number, store,
-                availableServers = servers,
+                availableServers = servers, onScanAll = model.controller::scanAll, scanningAll = state.scanningAll,
                 onSelectServer = model.controller::select,
                 onStreamFailed = { _, _ -> },
                 fullscreen = fullscreen, onToggleFullscreen = { fullscreen = !fullscreen },
@@ -158,8 +158,8 @@ fun PlayerPage(
                  autoNextRemaining = nextCountdown,
                  onCancelAutoNext = model.controller::cancelNext, onReplay = model.controller::replay,
                  onPlayNextNow = { followingEpisode?.let(onEpisodeChange) },
-                onPreviousEpisode = episodeList.lastOrNull { it.number < episode.number }?.let { previous -> { onEpisodeChange(previous) } },
-                onNextEpisode = episodeList.firstOrNull { it.number > episode.number }?.let { next -> { onEpisodeChange(next) } }
+                onPreviousEpisode = episodeList.lastOrNull { it.number == episode.number - 1 }?.let { previous -> { onEpisodeChange(previous) } },
+                onNextEpisode = episodeList.firstOrNull { it.number == episode.number + 1 }?.let { next -> { onEpisodeChange(next) } }
             )
         }
 
@@ -194,6 +194,9 @@ fun PlayerPage(
     if (serverSheet) ModalBottomSheet(onDismissRequest = { serverSheet = false }, containerColor = SurfaceOne) {
         Text("Источники просмотра", Modifier.padding(20.dp), fontSize = 20.sp)
         Column(Modifier.navigationBarsPadding().verticalScroll(rememberScrollState())) {
+            TextButton(onClick = model.controller::scanAll, enabled = !state.scanningAll) {
+                Text(if (state.scanningAll) "Ищем серверы…" else "Проверить все серверы")
+            }
             servers.forEach { candidate ->
                 ListItem(headlineContent = { Text(candidate.server) },
                     supportingContent = { Text(serverDetails(candidate)) },
@@ -326,7 +329,8 @@ internal fun EmbeddedPlayer(
     onNextEpisode: (() -> Unit)? = null,
     onFirstFrame: () -> Unit = {},
     onEpisodes: (() -> Unit)? = null, onMinimize: (() -> Unit)? = null, autoNext: Boolean = true, onAutoNextChange: ((Boolean) -> Unit)? = null,
-    retainedEngine: Media3PlaybackEngine? = null
+    retainedEngine: Media3PlaybackEngine? = null,
+    onScanAll: (() -> Unit)? = null, scanningAll: Boolean = false
 ) {
     val context = LocalContext.current
     var playbackError by remember(stream.key) { mutableStateOf<String?>(null) }
@@ -608,6 +612,11 @@ internal fun EmbeddedPlayer(
                     HorizontalDivider()
                     when (settingsSection) {
                         "servers" -> {
+                            onScanAll?.let { action ->
+                                TextButton(onClick = action, enabled = !scanningAll) {
+                                    Text(if (scanningAll) "Ищем серверы…" else "Проверить все серверы")
+                                }
+                            }
                             availableServers.forEach { candidate ->
                                 DropdownMenuItem(
                                     text = {

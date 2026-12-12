@@ -16,6 +16,14 @@ class SourceAvailabilityTest {
         dir.mkdirs()
         val report = File(dir, "availability.txt")
         report.writeText("AniList ID | elapsed ms | verified provider | response ms | English subtitles\n")
+        val skips = withTimeoutOrNull(6000L) {
+            try {
+                Http.jsonGet("https://api.aniskip.com/v2/skip-times/52991/2?types=op&types=ed&types=recap&episodeLength=0")
+                    .optJSONArray("results")?.length() ?: 0
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { null }
+        }
+        report.appendText("AniSkip intervals for test episode = $skips\n")
         val sources = SourceResolver()
         val anime = Anime(154587, "Frieren: Beyond Journey’s End", "Frieren: Beyond Journey’s End",
             "Sousou no Frieren", "", "", "", 2023, 93, 28, listOf("Adventure"), 52991)

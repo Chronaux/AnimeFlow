@@ -63,8 +63,10 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
         ).trim()
     }
 
-    val resumeEpisode = episodes.firstOrNull { it.number == store.episode(anime.id) && store.position(anime.id, it.number) > 0 }
-        ?: episodes.firstOrNull { it.number > store.episode(anime.id) } ?: episodes.firstOrNull()
+    val last = store.episode(anime.id)
+    val resumeEpisode = remember(episodes, last, watch.progress) {
+        episodes.resumeTarget(last, store.isCompleted(anime.id, last), store.position(anime.id, last))
+    }
     val play: (Episode) -> Unit = { ep -> focus.clearFocus(); selected?.let { onPlay(details, it, ep) } }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
@@ -93,7 +95,7 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
                         colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = PageBg)) {
                         Icon(Icons.Default.PlayArrow, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp))
                         Text(resumeEpisode?.let { if (store.position(anime.id, it.number) > 0) "Продолжить · ${it.number}" else "Смотреть · серия ${it.number}" }
-                            ?: if (loadingShows || loadingEpisodes) "Ищем серии…" else "Нет доступных серий", fontSize = 13.sp)
+                            ?: if (loadingShows || loadingEpisodes) "Ищем серии…" else if (last > 0 && episodes.isNotEmpty()) "Выберите серию ниже" else "Нет доступных серий", fontSize = 13.sp)
                     }
                     FilledTonalIconButton(onClick = { store.cacheAnime(details); store.toggleFavorite(anime.id) },
                         modifier = Modifier.size(48.dp), colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = SurfaceOne)) {
@@ -136,7 +138,10 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
         if (!loadingShows && candidates.isEmpty()) item {
             RetrySection(sourceError ?: "Сейчас нет подтверждённых видеопотоков для этого аниме.") { model.retry() }
         }
-        if (loadingEpisodes) item { LoadingSection("Получаем серии…") }
+        if (episodeError != null && episodes.isNotEmpty()) item {
+            RetrySection(episodeError) { model.retryEpisodes() }
+        }
+        if (loadingEpisodes && episodes.isEmpty()) item { LoadingSection("Получаем серии…") }
         if (!loadingEpisodes && selected != null && episodes.isEmpty()) item {
             RetrySection(episodeError ?: "Серии не найдены") { model.retry() }
         }

@@ -15,11 +15,15 @@ class SourceException(val failure: SourceFailure) : IOException(failure.message)
 
 interface PlaybackSources {
     suspend fun episodes(show: ProviderTitle): List<Episode>
+    suspend fun episodePages(show: ProviderTitle, preferred: Int, status: String,
+        publish: (List<Episode>) -> Unit): EpisodeBatch = EpisodeBatch(episodes(show))
     suspend fun streams(show: ProviderTitle, episode: Episode, onCandidates: suspend (List<StreamInfo>) -> Unit = {}): List<StreamInfo>
     suspend fun alternatives(anime: Anime, episodeNumber: Int, exclude: String?, onStreams: suspend (List<StreamInfo>) -> Unit)
     suspend fun verifyStreams(streams: List<StreamInfo>, onVerified: (StreamInfo) -> Unit): List<StreamInfo>
     suspend fun refresh(anime: Anime, stream: StreamInfo): List<StreamInfo>
     suspend fun preload(show: ProviderTitle, episode: Episode)
+    fun report(stream: StreamInfo, startupMs: Long? = null, stall: Boolean = false) {}
+    fun score(stream: StreamInfo): Double = 0.0
     fun reject(stream: StreamInfo)
     fun registerTitle(animeId: Int, title: ProviderTitle) {}
     fun invalidate(animeId: Int)
@@ -31,6 +35,7 @@ class SourceResolver(
     providers: List<AnimeProvider> = networkProviders(),
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val now: () -> Long = System::currentTimeMillis,
+    private val warm: suspend (StreamInfo) -> Unit = {},
     private val verify: suspend (List<StreamInfo>, (StreamInfo) -> Unit) -> List<StreamInfo> = { streams, publish ->
         StreamRanking.probeAndRank(streams, onVerified = publish)
     }
@@ -38,13 +43,23 @@ class SourceResolver(
     private val registry = providers.associateBy { it.id }.also {
         require(it.size == providers.size) { "Duplicate provider ID" }
     }
+    private val health = ProviderHealth(now, persistentDir, registry.keys, ioDispatcher)
+    private val scans = Semaphore(6)
+    private val backups = Semaphore(4)
+    private fun ordered(exclude: String? = null) = registry.values.filter { it.id != exclude }
+        .sortedByDescending { health.score(it.id) }
+    override fun report(stream: StreamInfo, startupMs: Long?, stall: Boolean) {
+        val id = stream.owner?.title?.provider ?: return
+        if (startupMs != null) health.played(id, startupMs) else health.failed(id, stall)
+    }
+    override fun score(stream: StreamInfo) = stream.owner?.let { health.score(it.title.provider) } ?: 0.0
     private val metadata = SourceMetadataStore(persistentDir, registry.keys, ioDispatcher)
     private data class Cached<T>(val until: Long, val data: T)
-    private val discoveries = ConcurrentHashMap<Int, Cached<List<ProviderTitle>>>()
+    private val discoveries = BoundedCache<Int, Cached<List<ProviderTitle>>>(64)
     private val knownTitles = ConcurrentHashMap<Int, Cached<ConcurrentHashMap<String, ProviderTitle>>>()
-    private val episodeCache = ConcurrentHashMap<String, Cached<List<Episode>>>()
-    private val verifiedCache = ConcurrentHashMap<String, Cached<List<StreamInfo>>>()
-    private val extractionComplete = ConcurrentHashMap<String, Long>()
+    private val episodeCache = BoundedCache<String, Cached<List<Episode>>>(96)
+    private val verifiedCache = BoundedCache<String, Cached<List<StreamInfo>>>(128)
+    private val extractionComplete = BoundedCache<String, Long>(128)
     private val episodeLocks = KeyedMutex<String>()
     private val streamLocks = KeyedMutex<String>()
     private val mutableFailures = MutableStateFlow<List<SourceFailure>>(emptyList())
@@ -62,6 +77,8 @@ class SourceResolver(
             error is IOException -> SourceFailureKind.NETWORK
             else -> SourceFailureKind.UNKNOWN
         }
+        if (kind in setOf(SourceFailureKind.NETWORK, SourceFailureKind.TIMEOUT, SourceFailureKind.RATE_LIMIT))
+            health.failed(provider)
         val message = when (kind) {
             SourceFailureKind.TIMEOUT -> "Источник не ответил вовремя"
             SourceFailureKind.RATE_LIMIT -> "Источник временно ограничил запросы"
@@ -81,26 +98,28 @@ class SourceResolver(
         val checked = ConcurrentHashMap.newKeySet<String>()
         val found = ConcurrentHashMap<String, ProviderTitle>()
         val errors = java.util.Collections.synchronizedList(ArrayList<SourceFailure>())
-        val permits = Semaphore(6)
+        val group = coroutineContext.job
+        val good = ConcurrentHashMap.newKeySet<StreamKey>()
         suspend fun check(show: ProviderTitle) {
             registerTitle(anime.id, show)
             if (!checked.add(titleKey(show))) return
-            permits.withPermit {
+            run {
                 try {
-                    withTimeout(if (show.provider.startsWith("anipm")) 14_000L else 7000L) {
+                    withTimeout(health.timeout(show.provider, preview = true)) {
                         val preview = provider(show).previewEpisode(show) ?: return@withTimeout
                         streams(show, preview) { candidates ->
                             verifyStreams(candidates) { stream ->
                                 val key = titleKey(show)
                                 found.compute(key) { _, old ->
-                                    val english = StreamRanking.hasEnglish(stream)
-                                    val best = when {
-                                        old == null -> true
-                                        english != old.hasEnglishSubs -> english
-                                        else -> (stream.latencyMs ?: Long.MAX_VALUE) < (old.latencyMs ?: Long.MAX_VALUE)
-                                    }
-                                    if (best) show.copy(latencyMs = stream.latencyMs, hasEnglishSubs = english)
-                                        .also(onFound) else old
+                                    val candidate = show.copy(latencyMs = stream.latencyMs,
+                                        hasEnglishSubs = StreamRanking.hasEnglish(stream),
+                                        maxVideoHeight = stream.maxVideoHeight, reliability = health.score(show.provider))
+                                    if (old == null || titleOrder.compare(candidate, old) < 0)
+                                        candidate.also(onFound) else old
+                                }
+                                if (VideoQuality.tier(stream.maxVideoHeight) == 2 && StreamRanking.hasEnglish(stream)) {
+                                    good.add(stream.key)
+                                    if (good.size >= 3 && found.size >= 2) group.cancelChildren()
                                 }
                             }
                         }
@@ -113,12 +132,14 @@ class SourceResolver(
         // A stored match accelerates its own adapter only. A stale hit on a slow
         // provider must never block a new provider or suppress the rest of the scan.
         val previous = metadata.storedShows(anime).groupBy { it.provider }
-        registry.values.map { adapter -> launch {
+        ordered().mapIndexed { index, adapter -> launch {
+            if (index >= 4) delay(180L * (index / 4))
+            scans.withPermit {
             val saved = previous[adapter.id].orEmpty().filter { plausible(anime, it, adapter.id) }
             saved.map { launch { check(it) } }.joinAll()
-            if (saved.any { found.containsKey(titleKey(it)) }) return@launch
+            if (saved.any { found.containsKey(titleKey(it)) }) return@withPermit
             try {
-                withTimeout(if (adapter.id.startsWith("anipm")) 22_000L else 14_000L) {
+                withTimeout(health.timeout(adapter.id)) {
                     fun accept(rows: List<ProviderTitle>) {
                         rows.filter { plausible(anime, it, adapter.id) }.take(2).forEach { show -> launch { check(show) } }
                     }
@@ -128,27 +149,36 @@ class SourceResolver(
             } catch (timeout: TimeoutCancellationException) { errors.add(record(adapter.id, timeout)) }
             catch (cancel: CancellationException) { throw cancel }
             catch (failure: Exception) { errors.add(record(adapter.id, failure)) }
+            }
         } }.joinAll()
-        val results = found.values.sortedWith(compareByDescending<ProviderTitle> { it.hasEnglishSubs }
-            .thenBy { it.latencyMs ?: Long.MAX_VALUE })
-        if (discoveries.size > 64) discoveries.clear()
+        val results = found.values.sortedWith(titleOrder)
         discoveries[anime.id] = Cached(now() + 90_000, results)
         metadata.storeShows(anime, results)
         if (results.isEmpty() && errors.isNotEmpty()) throw SourceException(errors.first())
     }
 
-    override suspend fun episodes(show: ProviderTitle): List<Episode> {
+    override suspend fun episodes(show: ProviderTitle) = episodePages(show, 1, "") {}.rows
+
+    override suspend fun episodePages(show: ProviderTitle, preferred: Int, status: String,
+        publish: (List<Episode>) -> Unit): EpisodeBatch {
         val key = titleKey(show)
         return episodeLocks.withLock(key) {
-            fresh(episodeCache[key])?.let { return@withLock it }
-            val stored = metadata.storedEpisodes(show)
-            val rows = stored.ifEmpty { provider(show).episodes(show) }
-            if (rows.isNotEmpty()) {
-                if (episodeCache.size > 96) episodeCache.clear()
-                episodeCache[key] = Cached(now() + 240_000, rows)
-                if (stored.isEmpty()) metadata.storeEpisodes(show, rows)
+            fresh(episodeCache[key])?.let { return@withLock EpisodeBatch(it) }
+            var stale = emptyList<Episode>()
+            val stored = metadata.storedEpisodes(show, status) { stale = it }
+            if (stored.isNotEmpty()) {
+                episodeCache[key] = Cached(now() + 60_000L, stored)
+                return@withLock EpisodeBatch(stored)
             }
-            rows
+            if (stale.isNotEmpty()) publish(stale)
+            fun merged(rows: List<Episode>) = if (stale.isEmpty()) rows else
+                (rows + stale).distinctBy { it.number }.sortedBy { it.number }
+            val result = provider(show).episodePages(show, preferred) { publish(merged(it)) }
+            if (result.complete && result.rows.isNotEmpty()) {
+                episodeCache[key] = Cached(now() + episodeTtl(status), result.rows)
+                metadata.storeEpisodes(show, result.rows)
+                result
+            } else EpisodeBatch(merged(result.rows), false)
         }
     }
     override suspend fun streams(show: ProviderTitle, episode: Episode,
@@ -177,7 +207,6 @@ class SourceResolver(
             }.map { it.copy(owner = owner) }
             // The interface also supports adapters which only return a final list.
             deliver(result)
-            if (extractionComplete.size > 128) extractionComplete.clear()
             extractionComplete[key] = now() + 90_000
             StreamRanking.rank(previous + result)
         }
@@ -186,19 +215,22 @@ class SourceResolver(
         verify(streams) { verified ->
             val owner = verified.owner
             if (owner != null) {
-                if (verifiedCache.size > 128) verifiedCache.clear()
+                if (streams.none { it.key == verified.key && it.latencyMs != null })
+                    health.verified(owner.title.provider, verified)
                 val key = streamKey(owner.title, owner.episode)
-                verifiedCache.compute(key) { _, old -> Cached(now() + 90_000,
+                verifiedCache.update(key) { old -> Cached(minOf(fresh(old)?.let { old!!.until } ?: Long.MAX_VALUE, verified.validUntil(now())),
                     StreamRanking.verified(fresh(old).orEmpty() + verified)) }
             }
             onVerified(verified)
         }
     override suspend fun alternatives(anime: Anime, episodeNumber: Int, exclude: String?,
         onStreams: suspend (List<StreamInfo>) -> Unit) = supervisorScope {
-        registry.values.filter { it.id != exclude }.map { adapter -> launch {
+        ordered(exclude).mapIndexed { index, adapter -> launch {
+            if (index >= 3) delay(200L * (index / 3))
+            backups.withPermit {
             val seen = ConcurrentHashMap.newKeySet<String>()
             try {
-                withTimeout(if (adapter.id.startsWith("anipm")) 22_000L else 14_000L) {
+                withTimeout(health.timeout(adapter.id)) {
                     var received = false
                     suspend fun accept(rows: List<ProviderTitle>) {
                         for (show in rows.filter { plausible(anime, it, adapter.id) }.take(2)) {
@@ -226,6 +258,7 @@ class SourceResolver(
             } catch (timeout: TimeoutCancellationException) { record(adapter.id, timeout); Unit }
             catch (cancel: CancellationException) { throw cancel }
             catch (failure: Exception) { record(adapter.id, failure); Unit }
+            }
         } }.joinAll()
     }
     override fun reject(stream: StreamInfo) {
@@ -241,6 +274,7 @@ class SourceResolver(
     }
     override suspend fun preload(show: ProviderTitle, episode: Episode) {
         streams(show, episode) { candidates -> verifyStreams(candidates) {} }
+        fresh(verifiedCache[streamKey(show, episode)])?.firstOrNull()?.let { warm(it) }
     }
     override fun registerTitle(animeId: Int, title: ProviderTitle) {
         val entry = knownTitles.compute(animeId) { _, old ->
@@ -258,8 +292,8 @@ class SourceResolver(
             registry[show.provider]?.invalidateTitle(show)
             episodeCache.remove(titleKey(show))
             val prefix = titleKey(show) + ":"
-            verifiedCache.keys.removeAll { it.startsWith(prefix) }
-            extractionComplete.keys.removeAll { it.startsWith(prefix) }
+            verifiedCache.removeIf { it.startsWith(prefix) }
+            extractionComplete.removeIf { it.startsWith(prefix) }
         }
         registry.values.forEach { it.invalidate(animeId) }
     }
