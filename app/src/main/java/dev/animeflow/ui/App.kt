@@ -137,6 +137,6 @@ fun AnimeFlowApp() {
             }
         }
     }
-    UpdatePromptHost(updateCheckRequest)
+    UpdatePromptHost(updateCheckRequest, automaticPromptAllowed = navigation.player == null)
 }
 

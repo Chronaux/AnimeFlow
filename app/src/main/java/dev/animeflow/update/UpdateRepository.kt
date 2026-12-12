@@ -8,7 +8,12 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.CacheControl
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -16,6 +21,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 data class UpdateRelease(
@@ -28,13 +34,15 @@ data class UpdateRelease(
 
 object UpdateRepository {
     const val UPDATES_REPOSITORY = "Chronaux/AnimeFlow-Updates"
-    private const val MANIFEST_URL =
-        "https://raw.githubusercontent.com/Chronaux/AnimeFlow-Updates/main/latest.json"
     private const val MAX_APK_BYTES = 200L * 1024 * 1024
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .callTimeout(6, TimeUnit.MINUTES)
+        .build()
+
+    private val manifestClient = client.newBuilder()
+        .callTimeout(20, TimeUnit.SECONDS)
         .build()
 
     fun installedVersion(context: Context): Long =
@@ -53,15 +61,27 @@ object UpdateRepository {
 
     /** Returns null when no newer *published* release exists. */
     suspend fun check(context: Context): UpdateRelease? = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url(MANIFEST_URL)
-            .header("Accept", "application/json")
-            .cacheControl(CacheControl.FORCE_NETWORK)
-            .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("Сервер обновлений: HTTP ${response.code}")
-            val manifest = response.body?.string()?.take(64_000)
-                ?: throw IOException("Пустой ответ сервера обновлений")
-            parseLatestRelease(manifest, installedVersion(context))
+        val current = installedVersion(context)
+        suspendCancellableCoroutine { continuation ->
+            val call = manifestClient.newCall(freshManifestRequest())
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWith(Result.failure(e))
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = runCatching {
+                        response.use {
+                            if (!it.isSuccessful) throw IOException("Сервер обновлений: HTTP ${it.code}")
+                            val manifest = it.body?.string()?.take(64_000)
+                                ?: throw IOException("Пустой ответ сервера обновлений")
+                            parseLatestRelease(manifest, current)
+                        }
+                    }
+                    continuation.resumeWith(result)
+                }
+            })
         }
     }
 
@@ -156,6 +176,16 @@ object UpdateRepository {
         context.startActivity(installer)
         return true
     }
+}
+
+/** Unique URL bypasses stale CDN entries; no-cache also requests revalidation from proxies. */
+internal fun freshManifestRequest(nonce: String = UUID.randomUUID().toString()): Request {
+    val url = "https://raw.githubusercontent.com/Chronaux/AnimeFlow-Updates/main/latest.json"
+        .toHttpUrl().newBuilder().addQueryParameter("check", nonce).build()
+    return Request.Builder().url(url)
+        .header("Accept", "application/json")
+        .cacheControl(CacheControl.Builder().noCache().noStore().build())
+        .build()
 }
 
 /** Pure parser for local unit tests. Never install arbitrary URLs from manifest data. */

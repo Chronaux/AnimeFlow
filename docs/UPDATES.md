@@ -3,7 +3,8 @@
 ## Current design
 
 - App source: `Chronaux/AnimeFlow`; public APKs and metadata: `Chronaux/AnimeFlow-Updates`.
-- On app startup, AnimeFlow checks `latest.json` over HTTPS. A newer release is offered in an update dialog; the user can defer it.
+- AnimeFlow checks `latest.json` over HTTPS on startup, every return to the foreground (RESUMED), and every 15 minutes while resumed. Checks use unique query parameters and no-cache/no-store headers; the request timeout is 20 seconds. Failed automatic checks are retried on the next scheduled check or resume.
+- Automatic offers are deferred while a playback session is open, including the mini-player. Choosing Later suppresses that version for the current UI session; manual checks override this. Checks are serialized and never reset a pending offer or APK download.
 - APK downloads are limited in size and checked against the manifest SHA-256, package ID, and version before Android's installer opens.
 - Android requires the user to confirm installation. Android 8+ may also require allowing AnimeFlow to install unknown apps.
 - A successful `Build Android APK` run on `main` triggers the publishing workflow. A version already published is skipped; a lower version is rejected. Manual dispatch remains available for recovery.
@@ -31,9 +32,9 @@ The connected GitHub integration can inspect and edit repository files, but it d
 
 ## First signed install and later updates
 
-The current 0.5.1 CI artifact is a debug APK. The first fixed-key release cannot update an app signed with a different debug key. Android will require uninstalling the old app before installing the first signed APK; uninstalling clears local app data such as favorites, history, progress, and settings. After that one-time migration, later releases signed with the same key install as updates and retain app data.
+CI build artifacts are debug APKs. The first fixed-key release cannot update an app signed with a different debug key. Android will require uninstalling the old app before installing the first signed APK; uninstalling clears local app data such as favorites, history, progress, and settings. After that one-time migration, later releases signed with the same key install as updates and retain app data.
 
-After the secrets are configured, the next successful main-branch CI run will automatically publish the signed APK and update `latest.json`. The current app version is 0.5.1 (versionCode 23), so that version can be the first signed release. If it has already been published, increment both version fields before trying again.
+After the secrets are configured, the next successful main-branch CI run will automatically publish the signed APK and update `latest.json`. The first signed release was 0.5.1 (versionCode 23). For each subsequent release, increment both version fields above the published manifest.
 
 ## Troubleshooting
 

@@ -3,21 +3,31 @@ package dev.animeflow.update
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import java.io.File
 
 /**
- * Startup check, optional manual check, and system-installer handoff.
+ * Foreground checks, optional manual check, and system-installer handoff.
  * Installation is never automatic or silent; the Android confirmation screen is required.
  */
 @Composable
-fun UpdatePromptHost(checkRequest: Int) {
+fun UpdatePromptHost(checkRequest: Int, automaticPromptAllowed: Boolean = true) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val checkMutex = remember { Mutex() }
+    var deferredVersion by rememberSaveable { mutableLongStateOf(-1L) }
+    var manualPrompt by remember { mutableStateOf(false) }
     var release by remember { mutableStateOf<UpdateRelease?>(null) }
     var downloadProgress by remember { mutableIntStateOf(-1) }
     var downloading by remember { mutableStateOf(false) }
@@ -25,31 +35,53 @@ fun UpdatePromptHost(checkRequest: Int) {
     var info by remember { mutableStateOf<String?>(null) }
     var waitingForPermission by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { UpdateRepository.cleanupAfterInstall(context) }
-    LaunchedEffect(checkRequest) {
+    suspend fun checkForUpdate(manual: Boolean): Unit = checkMutex.withLock {
+        // Never replace a visible/pending offer or reset a downloaded APK.
+        if (release != null || downloading || apk != null) {
+            if (manual && release != null) manualPrompt = true
+            return@withLock
+        }
         try {
             val available = UpdateRepository.check(context)
-            release = available
-            apk = null
-            downloadProgress = -1
-            waitingForPermission = false
-            if (available == null && checkRequest > 0) {
+            if (available != null && shouldOfferUpdate(available.versionCode, deferredVersion, manual)) {
+                release = available
+                manualPrompt = manual
+                info = null
+                downloadProgress = -1
+                waitingForPermission = false
+            } else if (available == null && manual) {
                 info = "Установлена актуальная версия AnimeFlow."
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (checkRequest > 0) {
-                info = e.message ?: "Не удалось проверить обновления"
-            }
-            // Startup checks must not block the anime catalog when offline.
+            if (manual) info = e.message ?: "Не удалось проверить обновления"
+            // Automatic failures are retried on the next foreground check.
         }
+        Unit
+    }
+
+    LaunchedEffect(lifecycle) {
+        UpdateRepository.cleanupAfterInstall(context)
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            runForegroundUpdateChecks { checkForUpdate(manual = false) }
+        }
+    }
+    LaunchedEffect(checkRequest) {
+        if (checkRequest > 0) checkForUpdate(manual = true)
+    }
+
+    fun deferUpdate() {
+        deferredVersion = maxOf(deferredVersion, release?.versionCode ?: -1L)
+        release = null
+        apk = null
+        manualPrompt = false
     }
 
     val available = release
-    if (available != null) {
+    if (available != null && (automaticPromptAllowed || manualPrompt || downloading || apk != null)) {
         AlertDialog(
-            onDismissRequest = { if (!downloading) release = null },
+            onDismissRequest = { if (!downloading) deferUpdate() },
             title = { Text("Доступно обновление · ${available.versionName}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -115,7 +147,7 @@ fun UpdatePromptHost(checkRequest: Int) {
             dismissButton = {
                 TextButton(
                     enabled = !downloading,
-                    onClick = { release = null; apk = null }
+                    onClick = { deferUpdate() }
                 ) { Text("Позже") }
             }
         )
