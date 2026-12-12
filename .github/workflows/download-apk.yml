@@ -1,0 +1,53 @@
+name: Download AnimeFlow 0.5.0 APK
+on:
+  push:
+    branches: [build/apk-0.5.0]
+    paths: ['.github/workflows/download-apk.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9a23690d6ea245e9f72c3695f1dc5be61a931924
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Assemble tested revision and verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMGR="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          yes | "$SDKMGR" --licenses >/dev/null || true
+          "$SDKMGR" --install "platforms;android-36" "build-tools;35.0.0"
+          gradle --no-daemon :app:assembleDebug
+          APK=AnimeFlow-0.5.0.apk
+          cp app/build/outputs/apk/debug/app-debug.apk "$APK"
+          "$SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
+          "$SDK_ROOT/build-tools/35.0.0/aapt" dump badging "$APK" > "$RUNNER_TEMP/metadata.txt"
+          grep "^package: name='dev.animeflow' versionCode='22' versionName='0.5.0'" "$RUNNER_TEMP/metadata.txt"
+          unzip -tq "$APK"
+          ls -l "$APK"
+          sha256sum "$APK" | tee "$APK.sha256"
+          echo "### AnimeFlow 0.5.0 · Android 9+ · debug" >> "$GITHUB_STEP_SUMMARY"
+          echo "SHA-256: $(cut -d' ' -f1 "$APK.sha256")" >> "$GITHUB_STEP_SUMMARY"
+      - name: Downloadable APK
+        id: apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnimeFlow-0.5.0
+          path: AnimeFlow-0.5.0.apk
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Show download link
+        run: echo "[Скачать APK в ZIP](${{ steps.apk.outputs.artifact-url }})" >> "$GITHUB_STEP_SUMMARY"
