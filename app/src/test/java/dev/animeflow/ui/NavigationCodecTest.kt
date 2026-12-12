@@ -26,4 +26,16 @@ class NavigationCodecTest {
             assertEquals(detail, NavigationCodec.decode(NavigationCodec.encode(detail)))
         }
     }
+    @Test fun miniPlayerUsesTheSameEpisodeAcrossTabsAndRecreation() {
+        val player = Page.Player(anime, ProviderTitle("7:settlar:11", "Title", "", 2025, 100, "anipm-pk"),
+            Episode(1, "1", "First"))
+        val mini = NavigationState(player, Page.Search).minimize()
+        assertEquals(Page.Search, mini.page)
+        val next = mini.copy(page = Page.Favorites).next(Episode(2, "2", "Second"))
+        val restored = NavigationCodec.decode(NavigationCodec.encode(next))
+        assertEquals(next, restored)
+        assertEquals(2, restored.player?.episode?.number)
+        assertEquals(Page.Favorites, restored.expand().origin)
+        assertNull(restored.expand().mini)
+    }
 }

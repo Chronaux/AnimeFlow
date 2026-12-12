@@ -35,8 +35,11 @@ internal fun FavoritesPage(modifier: Modifier, model: LibraryViewModel,
     DisposableEffect(model) { model.activate(); onDispose { model.deactivate() } }
     LaunchedEffect(anime, tab) { if (anime.isNotEmpty()) manager.prefetch(anime.take(3)) }
     Column(modifier.fillMaxSize()) {
-        Text("Библиотека", fontSize = 24.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp))
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("Библиотека", fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (anime.isNotEmpty()) Text("${anime.size} аниме", color = Muted, fontSize = 13.sp)
+        }
         Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Избранное", "История").forEach { option ->
@@ -46,7 +49,7 @@ internal fun FavoritesPage(modifier: Modifier, model: LibraryViewModel,
                         selectedContainerColor = Color.White, selectedLabelColor = PageBg, labelColor = Color.White))
             }
         }
-        LazyVerticalGrid(columns = GridCells.Fixed(2), modifier = Modifier.weight(1f),
+        LazyVerticalGrid(columns = GridCells.Adaptive(144.dp), modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {

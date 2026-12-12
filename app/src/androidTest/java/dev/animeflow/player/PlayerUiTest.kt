@@ -189,4 +189,27 @@ class PlayerUiTest {
         screenshot("player-quality-sheet",fullWindow=true)
     }
 
+    @Test fun streamTubeControlsExposeCaptionsAutoplayServersAndMinimize() {
+        var autoplay by mutableStateOf(true)
+        var captions = false
+        var servers = false
+        var minimized = false
+        compose.setContent { TestScene {
+            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                PlayerChrome(PlayerChromeState(60_000, 1_512_000, canSeek = true), 4, false,
+                    onPlayPause = {}, onSeek = {}, onSkip = {}, onToggleFullscreen = {},
+                    onInteraction = {}, onScrubbing = {}, settings = {},
+                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                    title = "Frieren", autoNext = autoplay, onAutoNextChange = { autoplay = it },
+                    onCaptions = { captions = true }, onMinimize = { minimized = true },
+                    serverCount = 3, onServers = { servers = true })
+            }
+        } }
+        compose.onNodeWithContentDescription("Автопереход").performClick()
+        compose.onNodeWithContentDescription("Субтитры").performClick()
+        compose.onNodeWithContentDescription("Выбрать сервер").performClick()
+        compose.onNodeWithContentDescription("Свернуть плеер").performClick()
+        compose.runOnIdle { assertFalse(autoplay); assertTrue(captions && servers && minimized) }
+        screenshot("quick-controls")
+    }
 }

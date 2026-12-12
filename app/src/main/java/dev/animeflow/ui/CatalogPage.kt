@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -39,7 +40,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.animeflow.ui.state.*
 
 @Composable
-internal fun Brand(onCheckUpdates: () -> Unit) {
+internal fun Brand(onCheckUpdates: () -> Unit, feed: Boolean, toggle: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(width = 32.dp, height = 24.dp).clip(RoundedCornerShape(8.dp)).background(Accent),
@@ -49,6 +50,10 @@ internal fun Brand(onCheckUpdates: () -> Unit) {
         Spacer(Modifier.width(8.dp))
         Text("AnimeFlow", fontWeight = FontWeight.Bold, fontSize = 22.sp, letterSpacing = (-.7).sp)
         Spacer(Modifier.weight(1f))
+        IconButton(onClick = toggle) {
+            Icon(if (feed) Icons.Default.GridView else Icons.Default.ViewAgenda,
+                if (feed) "Показать сетку" else "Показать ленту")
+        }
         IconButton(onClick = onCheckUpdates) { Icon(Icons.Default.SystemUpdate, "Проверить обновления", tint = Muted) }
     }
 }
@@ -73,7 +78,9 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
     val error = state.error
     val loadingMore = state.loadingMore
     val moreError = state.moreError
+    var feed by rememberSaveable { mutableStateOf(!searchMode) }
     val gridState = rememberLazyGridState()
+    val snapshot by store.snapshot.collectAsStateWithLifecycle()
     val focus = LocalFocusManager.current
     val requester = remember { FocusRequester() }
     var filterSheet by remember { mutableStateOf(false) }
@@ -99,7 +106,7 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
         }
     }
     Column(modifier.fillMaxSize()) {
-        if (!searchMode) Brand(onCheckUpdates)
+        if (!searchMode) Brand(onCheckUpdates, feed) { feed = !feed }
         else Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
             OutlinedTextField(query, onValueChange = { value -> model.filters { it.copy(query = value) } }, singleLine = true,
@@ -113,7 +120,7 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
                     unfocusedBorderColor = Color.Transparent, focusedBorderColor = SurfaceTwo))
         }
         if (!searchMode) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Тренды", "Популярное").forEach { option ->
                     FilterChip(selected = sort == option, onClick = { model.filters { it.copy(sort = option) } },
@@ -121,12 +128,19 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
                         colors = FilterChipDefaults.filterChipColors(containerColor = SurfaceOne, labelColor = Color.White,
                             selectedContainerColor = Color.White, selectedLabelColor = PageBg))
                 }
-                Spacer(Modifier.weight(1f))
                 val count = listOfNotNull(genre, year, status).size
                 FilterChip(selected = count > 0, onClick = { filterSheet = true },
                     label = { Text(if (count > 0) "Фильтры ($count)" else "Фильтры", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Tune, null, Modifier.size(18.dp)) },
                     shape = RoundedCornerShape(10.dp))
+                listOf("Action", "Adventure", "Fantasy", "Comedy", "Drama", "Sci-Fi", "Romance").forEach { topic ->
+                    FilterChip(selected = genre == topic, onClick = {
+                        model.filters { it.copy(genreLabel = if (genre == topic) "Все жанры" else topic) }
+                    }, label = { Text(localizedGenre(topic), fontSize = 13.sp) },
+                        shape = RoundedCornerShape(10.dp), border = null,
+                        colors = FilterChipDefaults.filterChipColors(containerColor = SurfaceTwo, labelColor = Color.White,
+                            selectedContainerColor = Color.White, selectedLabelColor = PageBg))
+                }
             }
             if (genre != null || year != null || status != null)
                 Text(listOfNotNull(genre?.let(::localizedGenre), year?.toString(), status?.let(::statusLabel))
@@ -134,52 +148,52 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
         }
         if (pending && anime.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Accent, trackColor = SurfaceTwo)
-        LazyVerticalGrid(columns = GridCells.Fixed(2), modifier = Modifier.weight(1f).imePadding(),
-            state = gridState, contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            if (error != null) item(span = { GridItemSpan(maxLineSpan) }) { RetrySection(error!!) { model.reload(force = true) } }
-            if (pending && anime.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { CatalogSkeleton() }
-            if (searchMode && query.isBlank()) item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 22.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Что хотите посмотреть?", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Введите название или попробуйте один из вариантов.",
-                        color = Muted, fontSize = 13.sp)
-                    Text("Быстрый поиск", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    listOf("Frieren", "Jujutsu Kaisen", "Naruto", "Hunter x Hunter").chunked(2).forEach { examples ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            examples.forEach { suggestion ->
-                                AssistChip(onClick = { model.filters { it.copy(query = suggestion) } },
-                                    label = { Text(suggestion, maxLines = 1) },
-                                    colors = AssistChipDefaults.assistChipColors(containerColor = SurfaceOne))
+        PullToRefreshBox(isRefreshing = pending && anime.isNotEmpty(),
+            onRefresh = { model.reload(force = true) }, modifier = Modifier.weight(1f).imePadding()) {
+            LazyVerticalGrid(columns = GridCells.Adaptive(if (feed) 320.dp else 144.dp), modifier = Modifier.fillMaxSize(),
+                state = gridState, contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (error != null) item(span = { GridItemSpan(maxLineSpan) }) { RetrySection(error!!) { model.reload(force = true) } }
+                if (pending && anime.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { CatalogSkeleton() }
+                if (searchMode && query.isBlank()) item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 22.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Что хотите посмотреть?", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Введите название или попробуйте один из вариантов.",
+                            color = Muted, fontSize = 13.sp)
+                        Text("Быстрый поиск", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        listOf("Frieren", "Jujutsu Kaisen", "Naruto", "Hunter x Hunter").chunked(2).forEach { examples ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                examples.forEach { suggestion ->
+                                    AssistChip(onClick = { model.filters { it.copy(query = suggestion) } },
+                                        label = { Text(suggestion, maxLines = 1) },
+                                        colors = AssistChipDefaults.assistChipColors(containerColor = SurfaceOne))
+                                }
                             }
                         }
                     }
                 }
-            }
-            if (!pending && error == null && anime.isEmpty() && query.isNotBlank())
-                item(span = { GridItemSpan(maxLineSpan) }) { ErrorSection("Ничего не найдено") }
-            if (!searchMode) item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
-                ContinueWatchingStrip(store, open)
-            }
-            if (!searchMode && anime.isNotEmpty()) item(key = "featured", span = { GridItemSpan(maxLineSpan) }) {
-                val featured = anime.firstOrNull { it.banner.isNotBlank() } ?: anime.first()
-                AnimeFeedCard(featured, onClick = { open(featured) })
-            }
-            val featuredId = if (searchMode) null else (anime.firstOrNull { it.banner.isNotBlank() } ?: anime.firstOrNull())?.id
-            gridItems(if (searchMode) anime else anime.filterNot { it.id == featuredId }, key = { it.id }) { entry ->
-                AnimeCompactCard(entry, onClick = { open(entry) })
-            }
-            if (loadingMore) item(span = { GridItemSpan(maxLineSpan) }) { LoadingSection("Загружаем ещё…") }
-            if (moreError) item(span = { GridItemSpan(maxLineSpan) }) {
-                RetrySection("Не удалось загрузить следующую страницу") { model.loadMore() }
-            }
-            if (!pending && !loadingMore && !moreError && state.canLoadMore && anime.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                LaunchedEffect(filters, state.page) { model.loadMore() }
-                LoadingSection("Следующая страница…")
+                if (!pending && error == null && anime.isEmpty() && query.isNotBlank())
+                    item(span = { GridItemSpan(maxLineSpan) }) { ErrorSection("Ничего не найдено") }
+                if (!searchMode) item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
+                    ContinueWatchingStrip(store, open)
+                }
+                gridItems(anime, key = { it.id }) { entry ->
+                    if (feed) AnimeFeedCard(entry, onClick = { open(entry) },
+                        favorite = snapshot.library[entry.id]?.favorite == true,
+                        onSave = { store.cacheAnime(entry); store.toggleFavorite(entry.id) })
+                    else AnimeCompactCard(entry, onClick = { open(entry) })
+                }
+                if (loadingMore) item(span = { GridItemSpan(maxLineSpan) }) { LoadingSection("Загружаем ещё…") }
+                if (moreError) item(span = { GridItemSpan(maxLineSpan) }) {
+                    RetrySection("Не удалось загрузить следующую страницу") { model.loadMore() }
+                }
+                if (!pending && !loadingMore && !moreError && state.canLoadMore && anime.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                    LaunchedEffect(filters, state.page) { model.loadMore() }
+                    LoadingSection("Следующая страница…")
+                }
             }
         }
-
     }
     if (filterSheet && !searchMode) ModalBottomSheet(onDismissRequest = { filterSheet = false },
         containerColor = SurfaceOne, contentColor = Color.White) {
@@ -218,17 +232,31 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
 }
 
 @Composable
-internal fun AnimeFeedCard(anime: Anime, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun AnimeFeedCard(anime: Anime, onClick: () -> Unit, modifier: Modifier = Modifier,
+    favorite: Boolean = false, onSave: (() -> Unit)? = null) {
     Column(modifier.fillMaxWidth().clickable(onClickLabel = "Открыть ${anime.title}", onClick = onClick)) {
-        AnimeWideArtwork(anime, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)))
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp))) {
+            AnimeWideArtwork(anime, Modifier.fillMaxSize())
+            val label = listOfNotNull(statusLabel(anime.status), anime.episodes?.let { "$it сер." },
+                anime.durationMinutes?.let { "$it мин." }).joinToString(" · ")
+            if (label.isNotBlank()) Text(label, color = Color.White, fontSize = 11.sp,
+                fontWeight = FontWeight.Medium, modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                    .background(Color.Black.copy(alpha = .8f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 7.dp, vertical = 3.dp))
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            AnimePoster(anime, Modifier.width(40.dp))
+            AnimePoster(anime, Modifier.width(36.dp))
             Column(Modifier.weight(1f)) {
                 Text(anime.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
                     maxLines = 2, lineHeight = 21.sp, overflow = TextOverflow.Ellipsis)
                 val facts = listOfNotNull(anime.year?.toString(), anime.rating?.let { "★ ${"%.1f".format(it / 10.0)}" },
                     anime.genres.firstOrNull()?.let(::localizedGenre))
                 Text(facts.joinToString(" · "), color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (onSave != null) IconButton(onClick = onSave) {
+                Icon(if (favorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                    if (favorite) "Убрать из избранного" else "Сохранить в избранное",
+                    tint = if (favorite) Accent else Color.White)
             }
         }
     }
@@ -270,7 +298,14 @@ internal fun ContinueWatchingStrip(store: WatchStore, onOpen: (Anime) -> Unit) {
                         .clip(RoundedCornerShape(10.dp)))
                     Text(anime.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 4.dp))
-                    Text("Серия ${store.episode(anime.id)}", color = Muted, fontSize = 11.sp)
+                    val ep = store.episode(anime.id)
+                    val position = store.position(anime.id, ep)
+                    Text("Серия $ep · ${playbackPositionLabel(position)}", color = Muted, fontSize = 11.sp)
+                    anime.durationMinutes?.takeIf { it > 0 }?.let { duration ->
+                        LinearProgressIndicator(progress = { (position / (duration * 60000f)).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().padding(top = 5.dp).height(3.dp),
+                            color = Accent, trackColor = SurfaceTwo)
+                    }
                 }
             }
         }

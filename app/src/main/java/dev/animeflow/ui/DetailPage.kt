@@ -119,9 +119,9 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Default.Dns, null, tint = Muted, modifier = Modifier.size(20.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(selected?.let { AnivexaSource.name(it.provider.removePrefix("anivexa:")) }
+                    Text(selected?.let { it.sourceName() }
                         ?: if (loadingShows) "Проверяем видеосерверы…" else "Нет доступных источников", fontSize = 13.sp)
-                    Text(selected?.let { "Манифест проверен" + if (it.hasEnglishSubs) " · EN soft-subs" else "" }
+                    Text(selected?.let { listOfNotNull("Поток проверен", it.latencyMs?.let { ms -> "$ms мс" }, "EN soft-subs".takeIf { _ -> it.hasEnglishSubs }).joinToString(" · ") }
                         ?: "Потоки с субтитрами", color = Muted, fontSize = 11.sp)
                 }
                 if (candidates.isNotEmpty()) Text(candidates.size.toString(), color = Muted, fontSize = 12.sp)
@@ -157,12 +157,18 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
     }
     if (sourceSheet) ModalBottomSheet(onDismissRequest = { sourceSheet = false }, sheetState = sheetState,
         containerColor = SurfaceOne, contentColor = Color.White) {
-        Text("Источники просмотра", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text("Появляются после проверки видеоманифеста", Modifier.padding(horizontal = 20.dp), color = Muted, fontSize = 12.sp)
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Источники · ${candidates.size}", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            if (loadingShows) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            else IconButton(onClick = { sourceSheet = false; model.retry() }) {
+                Icon(Icons.Default.Refresh, "Проверить источники заново")
+            }
+        }
+        Text("Задержка при проверке потока · меньше лучше", Modifier.padding(horizontal = 20.dp), color = Muted, fontSize = 12.sp)
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp).navigationBarsPadding()) {
             items(candidates, key = { it.provider + ":" + it.slug }) { show ->
                 val chosen = selected?.slug == show.slug && selected?.provider == show.provider
-                ListItem(headlineContent = { Text(AnivexaSource.name(show.provider.removePrefix("anivexa:"))) },
+                ListItem(headlineContent = { Text(show.sourceName()) },
                     supportingContent = { Text(listOfNotNull(show.latencyMs?.let { "$it мс" },
                         "EN soft-subs".takeIf { show.hasEnglishSubs }).joinToString(" · ")) },
                     leadingContent = { RadioButton(chosen, onClick = null) },
@@ -173,3 +179,7 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
     }
 }
 
+
+private fun ProviderTitle.sourceName(): String =
+    AnivexaSource.name(provider.removePrefix("anivexa:")) +
+        if (provider.startsWith("anivexa:")) " · Anivexa" else ""

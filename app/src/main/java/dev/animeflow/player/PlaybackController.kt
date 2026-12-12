@@ -167,6 +167,11 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
                 it.copy(loadingEpisodes = false, episodeError = "Не удалось загрузить список серий") } }
         }
     }
+    fun replay() {
+        cancelNext()
+        nextCancelled = false
+        mutableState.update { it.copy(ended = false, pendingEpisode = null) }
+    }
     fun ended() {
         mutableState.update { it.copy(ended = true) }
         startCountdown()

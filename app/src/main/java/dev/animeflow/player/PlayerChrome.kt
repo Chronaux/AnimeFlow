@@ -3,6 +3,8 @@ package dev.animeflow.player
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -76,7 +78,11 @@ internal fun PlayerChrome(
     onToggleFullscreen: () -> Unit, onInteraction: () -> Unit, onScrubbing: (Boolean) -> Unit,
     settings: @Composable () -> Unit, modifier: Modifier = Modifier,
     title: String = "", onBack: (() -> Unit)? = null,
-    onPreviousEpisode: (() -> Unit)? = null, onNextEpisode: (() -> Unit)? = null
+    onPreviousEpisode: (() -> Unit)? = null, onNextEpisode: (() -> Unit)? = null,
+    onMinimize: (() -> Unit)? = null, onEpisodes: (() -> Unit)? = null,
+    autoNext: Boolean = true, onAutoNextChange: ((Boolean) -> Unit)? = null,
+    captions: Boolean = false, onCaptions: (() -> Unit)? = null,
+    serverCount: Int = 0, onServers: (() -> Unit)? = null
 ) {
     var scrubFraction by remember(state.durationMs) { mutableStateOf<Float?>(null) }
     val position = scrubFraction?.let { seekPosition(it, state.durationMs) } ?: state.positionMs
@@ -89,19 +95,38 @@ internal fun PlayerChrome(
     val latestSeek by rememberUpdatedState(onSeek)
     val latestInteraction by rememberUpdatedState(onInteraction)
     val latestScrubbing by rememberUpdatedState(onScrubbing)
-    Box(modifier.background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .6f),
+    Box(modifier.displayCutoutPadding().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .6f),
         Color.Black.copy(alpha = .08f), Color.Black.copy(alpha = .8f))))) {
         Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            onBack?.let { PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", it) }
+            if (!fullscreen && onMinimize != null)
+                PlayerIconButton(Icons.Default.KeyboardArrowDown, "Свернуть плеер", onMinimize)
+            else onBack?.let { PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", it) }
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                 Text(if (title.isBlank()) "Серия $episodeNumber" else title, color = Color.White,
                     fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (title.isNotBlank()) Text("Серия $episodeNumber", color = Color.White.copy(alpha = .7f), fontSize = 11.sp)
             }
-            settings()
+            Row(Modifier.background(Color.Black.copy(alpha = .46f), CircleShape),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (onAutoNextChange != null) Switch(checked = autoNext,
+                    onCheckedChange = { onInteraction(); onAutoNextChange(it) },
+                    modifier = Modifier.scale(.76f).semantics { contentDescription = "Автопереход" },
+                    thumbContent = { Icon(if (autoNext) Icons.Default.PlayArrow else Icons.Default.Pause,
+                        null, Modifier.size(14.dp)) },
+                    colors = SwitchDefaults.colors(checkedTrackColor = Color.White, checkedThumbColor = PageBg,
+                        checkedIconColor = Color.White, uncheckedTrackColor = SurfaceTwo))
+                if (onCaptions != null) IconButton(onClick = { onInteraction(); onCaptions() }) {
+                    Icon(Icons.Default.ClosedCaption, "Субтитры", tint = if (captions) Color.White else Muted)
+                }
+                settings()
+            }
         }
-        Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically,
+        if (scrubFraction != null) {
+            Text(playbackTime(position), color = Color.White, fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = .78f), CircleShape)
+                    .padding(horizontal = 24.dp, vertical = 12.dp))
+        } else Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (fullscreen) 48.dp else 32.dp)) {
             PlayerIconButton(if (episodeNavigation) Icons.Default.SkipPrevious else Icons.Default.Replay10,
                 if (episodeNavigation) "Предыдущая серия в плеере" else "Назад на 10 секунд",
@@ -127,6 +152,16 @@ internal fun PlayerChrome(
                 Text(playbackTime(position) + " / " + if (state.durationMs > 0) playbackTime(state.durationMs) else "--:--",
                     color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
                 if (state.buffering) Text("Буферизация…", color = Color.White.copy(alpha = .8f), fontSize = 11.sp)
+                else {
+                    if (fullscreen && onEpisodes != null) TextButton(onClick = { onInteraction(); onEpisodes() }) {
+                        Icon(Icons.Default.PlaylistPlay, null, tint = Color.White)
+                        Text("Серии", color = Color.White)
+                    }
+                    if (onServers != null) TextButton(onClick = { onInteraction(); onServers() }) {
+                        Icon(Icons.Default.Dns, "Выбрать сервер", Modifier.size(18.dp), tint = Color.White)
+                        Text("  $serverCount", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    }
+                }
                 PlayerIconButton(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                     if (fullscreen) "Выйти из полного экрана" else "Во весь экран",
                     { onInteraction(); onToggleFullscreen() })
@@ -176,10 +211,16 @@ internal fun PlayerChrome(
 /** Kept under the buttons so gestures never steal presses from controls or captions menus. */
 @Composable
 internal fun PlayerGestureSurface(canSeek: Boolean, onTap: () -> Unit, onSkip: (Long) -> Unit,
-    onHoldSpeed: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    onHoldSpeed: (Boolean) -> Unit, modifier: Modifier = Modifier,
+    fullscreen: Boolean = false, onSwipeDown: (() -> Unit)? = null, onSwipeUp: (() -> Unit)? = null,
+    onLevel: ((Boolean, Float) -> Float)? = null) {
     var feedback by remember { mutableIntStateOf(0) }
     var feedbackVersion by remember { mutableIntStateOf(0) }
     var held by remember { mutableStateOf(false) }
+    val down by rememberUpdatedState(onSwipeDown)
+    val up by rememberUpdatedState(onSwipeUp)
+    val adjust by rememberUpdatedState(onLevel)
+    var level by remember { mutableStateOf<Pair<Boolean, Float>?>(null) }
     val tap by rememberUpdatedState(onTap)
     val skip by rememberUpdatedState(onSkip)
     val hold by rememberUpdatedState(onHoldSpeed)
@@ -191,6 +232,34 @@ internal fun PlayerGestureSurface(canSeek: Boolean, onTap: () -> Unit, onSkip: (
         if (canSeek) customActions = listOf(
             CustomAccessibilityAction("Назад на 10 секунд") { skip(-10_000); true },
             CustomAccessibilityAction("Вперёд на 10 секунд") { skip(10_000); true })
+    }.pointerInput(fullscreen) {
+        var side: Boolean? = null
+        var distance = 0f
+        detectVerticalDragGestures(
+            onDragStart = { start ->
+                distance = 0f
+                side = when {
+                    !fullscreen -> null
+                    start.x < size.width * .28f -> true
+                    start.x > size.width * .72f -> false
+                    else -> null
+                }
+            },
+            onDragCancel = { level = null },
+            onDragEnd = {
+                level = null
+                if (side == null) {
+                    if (distance > 48.dp.toPx()) down?.invoke()
+                    if (distance < -48.dp.toPx()) up?.invoke()
+                }
+            }
+        ) { change, delta ->
+            change.consume()
+            distance += delta
+            side?.let { left ->
+                adjust?.invoke(left, -delta / size.height.coerceAtLeast(1))?.let { level = left to it }
+            }
+        }
     }.pointerInput(canSeek) {
         detectTapGestures(onTap = { tap() }, onDoubleTap = { point ->
             if (canSeek) {
@@ -202,6 +271,14 @@ internal fun PlayerGestureSurface(canSeek: Boolean, onTap: () -> Unit, onSkip: (
             try { tryAwaitRelease() } finally { if (held) { held = false; hold(false) } }
         })
     }) {
+        level?.let { (left, value) ->
+            Row(Modifier.align(if (left) Alignment.CenterStart else Alignment.CenterEnd)
+                .padding(horizontal = 24.dp).background(Color.Black.copy(alpha = .75f), CircleShape)
+                .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (left) Icons.Default.BrightnessMedium else Icons.Default.VolumeUp, null, tint = Color.White)
+                Text("  ${(value * 100).toInt()}%", color = Color.White)
+            }
+        }
         if (feedback != 0) Surface(Modifier.align(if (feedback < 0) Alignment.CenterStart else Alignment.CenterEnd)
             .padding(horizontal = 28.dp), shape = CircleShape, color = Color.Black.copy(alpha = .6f)) {
             Column(Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
