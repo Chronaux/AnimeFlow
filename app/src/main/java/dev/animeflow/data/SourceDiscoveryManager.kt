@@ -96,6 +96,16 @@ class SourceDiscoveryManager(
 
     fun open(anime: Anime) {
         synchronized(lock) {
+            // A mini-player can stay on screen while the user visits several titles.
+            // Only the most recently opened title may retain foreground priority.
+            foregroundId?.takeIf { it != anime.id }?.let { previous ->
+                entries[previous]?.let { old ->
+                    old.foreground = false
+                    old.job?.cancel()
+                    old.job = null
+                    old.state.update { it.copy(loading = false) }
+                }
+            }
             foregroundId = anime.id
             val entry = entries.computeIfAbsent(anime.id) { Entry() }
             entry.foreground = true
@@ -126,7 +136,7 @@ class SourceDiscoveryManager(
         // Reuse a recently finished scan; manifest URLs are rechecked on playback.
         if (entry.lastCompleted > 0L && now - entry.lastCompleted < 90_000L) return
         entry.started = foreground
-        entry.state.update { it.copy(loading = true, error = null) }
+        entry.state.value = SourceDiscoveryState(loading = true)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val thisJob = currentCoroutineContext()[Job]
             var completed = false
@@ -136,7 +146,7 @@ class SourceDiscoveryManager(
                     synchronized(lock) { entry.started = true }
                     scan(anime, entry)
                 }
-                completed = true
+                completed = entry.state.value.shows.isNotEmpty()
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {

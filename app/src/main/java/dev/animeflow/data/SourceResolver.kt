@@ -199,18 +199,26 @@ class SourceResolver(
             val seen = ConcurrentHashMap.newKeySet<String>()
             try {
                 withTimeout(if (adapter.id.startsWith("anipm")) 22_000L else 14_000L) {
+                    var received = false
                     suspend fun accept(rows: List<ProviderTitle>) {
                         for (show in rows.filter { plausible(anime, it, adapter.id) }.take(2)) {
                             if (!seen.add(titleKey(show))) continue
                             registerTitle(anime.id, show)
-                            val ep = episodes(show).firstOrNull { it.number == episodeNumber } ?: continue
-                            streams(show, ep, onStreams)
+                            try {
+                                val ep = fresh(episodeCache[titleKey(show)])?.firstOrNull { it.number == episodeNumber }
+                                    ?: adapter.episodeForPlayback(show, episodeNumber) { episodes(show) } ?: continue
+                                streams(show, ep) { candidates ->
+                                    if (candidates.isNotEmpty()) received = true
+                                    onStreams(candidates)
+                                }
+                            } catch (cancel: CancellationException) { throw cancel }
+                            catch (error: Exception) { record(adapter.id, error) }
                         }
                     }
                     val known = fresh(knownTitles[anime.id])?.values.orEmpty()
                         .filter { it.provider == adapter.id }.sortedByDescending { it.score }
-                    if (known.isNotEmpty()) accept(known)
-                    else {
+                    accept(known)
+                    if (!received) {
                         val shows = adapter.search(anime) { accept(it) }
                         accept(shows)
                     }

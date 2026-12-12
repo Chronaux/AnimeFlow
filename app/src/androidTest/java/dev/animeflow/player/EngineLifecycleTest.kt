@@ -28,7 +28,7 @@ class EngineLifecycleTest {
                         val stream = StreamInfo("https://example.invalid/video.m3u8", "https://one.invalid/", "https://one.invalid", "Fixture")
                         engine.play(7, 1, stream)
                         val player = requireNotNull(engine.player.value)
-                        player.seekTo(12_345); player.pause()
+                        player.seekTo(12_345); player.pause(); player.volume = .35f
                         engine.onStop(); engine.onStart()
                         assertSame(player, engine.player.value)
                         assertFalse(player.playWhenReady)
@@ -41,6 +41,7 @@ class EngineLifecycleTest {
                         assertNotSame(player, engine.player.value)
                         assertEquals(12_345L, engine.player.value?.currentPosition)
                         assertFalse(engine.player.value!!.playWhenReady)
+                        assertEquals(.35f, engine.player.value!!.volume, .001f)
                         engine.clear()
                         assertNull(engine.player.value)
                     } finally { engine.close() }

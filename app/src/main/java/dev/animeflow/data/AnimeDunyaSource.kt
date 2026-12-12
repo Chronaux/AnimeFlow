@@ -1,7 +1,5 @@
 package dev.animeflow.data
 
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -11,7 +9,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal class AnimeDunyaSource {
     private val base = "https://anime-dunya.com"
     private val cache = ConcurrentHashMap<String, Pair<Long, List<Episode>>>()
-    private val locks = Array(16) { Mutex() }
+    private val locks = KeyedMutex<String>()
 
     fun invalidate() { cache.clear() }
 
@@ -21,7 +19,7 @@ internal class AnimeDunyaSource {
 
     suspend fun episodes(show: ProviderTitle): List<Episode> {
         val id = show.slug.toIntOrNull()?.takeIf { it > 0 } ?: return emptyList()
-        return locks[(show.slug.hashCode() and Int.MAX_VALUE) % locks.size].withLock {
+        return locks.withLock(show.slug) {
             cache[show.slug]?.takeIf { it.first > System.currentTimeMillis() }?.let { return@withLock it.second }
             val rows = field(Http.textGet("$base/en/anime/$id", "$base/"), "episodes") as? JSONArray
                 ?: return@withLock emptyList()

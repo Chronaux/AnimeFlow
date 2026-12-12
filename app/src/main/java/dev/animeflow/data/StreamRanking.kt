@@ -49,7 +49,7 @@ internal object StreamRanking {
 
     suspend fun probeAndRank(
         streams: List<StreamInfo>,
-        measure: suspend (StreamInfo) -> Long? = { Http.hlsManifestLatency(it) },
+        measure: suspend (StreamInfo) -> Long? = { Http.probeLatency(it) },
         onVerified: (StreamInfo) -> Unit = {}
     ): List<StreamInfo> = supervisorScope {
         val measured = rank(streams).take(16).map { candidate -> async {

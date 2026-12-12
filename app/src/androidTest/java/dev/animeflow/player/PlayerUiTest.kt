@@ -212,4 +212,28 @@ class PlayerUiTest {
         compose.runOnIdle { assertFalse(autoplay); assertTrue(captions && servers && minimized) }
         screenshot("quick-controls")
     }
+
+    @Test fun verticalGesturesChooseCenterOrEdgeWithoutSeeking() {
+        var opened = 0
+        var collapsed = 0
+        var seek = 0L
+        val sides = mutableSetOf<Boolean>()
+        compose.setContent { TestScene {
+            PlayerGestureSurface(true, onTap = {}, onSkip = { seek += it }, onHoldSpeed = {},
+                modifier = Modifier.fillMaxSize(), fullscreen = true,
+                onSwipeUp = { opened++ }, onSwipeDown = { collapsed++ },
+                onLevel = { left, _ -> sides.add(left); .5f })
+        } }
+        val surface = compose.onNodeWithTag("player-gesture-surface")
+        surface.performTouchInput { swipeUp() }
+        surface.performTouchInput { swipeDown() }
+        surface.performTouchInput { swipe(Offset(width * .15f, height * .7f), Offset(width * .15f, height * .3f)) }
+        surface.performTouchInput { swipe(Offset(width * .85f, height * .7f), Offset(width * .85f, height * .3f)) }
+        compose.runOnIdle {
+            assertEquals(1, opened)
+            assertEquals(1, collapsed)
+            assertEquals(setOf(true, false), sides)
+            assertEquals(0L, seek)
+        }
+    }
 }

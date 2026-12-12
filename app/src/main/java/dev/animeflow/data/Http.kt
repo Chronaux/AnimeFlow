@@ -46,7 +46,7 @@ internal object Http {
         .callTimeout(4, TimeUnit.SECONDS)
         .build()
 
-    suspend fun hlsManifestLatency(stream: StreamInfo): Long? {
+    suspend fun probeLatency(stream: StreamInfo): Long? {
         val request = Request.Builder().url(stream.url)
             .header("User-Agent", "Mozilla/5.0 (Android; AnimeFlow)")
             .header("Referer", stream.referer).header("Origin", stream.origin)

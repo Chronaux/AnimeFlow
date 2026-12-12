@@ -63,4 +63,28 @@ class ExpandedSourcesTest {
         slow.cancelAndJoin()
         assertTrue(duplicate.await())
     }
+    @Test fun longSeriesNeedsOnlyTheRequestedKaaPageForAnAlternative() = runTest {
+        val requests = mutableListOf<String>()
+        val source = KaaSource { url ->
+            requests += url
+            JSONObject("""{"result":[{"episode_number":1100,"slug":"next"}]}""")
+        }
+        val show = ProviderTitle("long", "Long", "", 1999, 100)
+        repeat(2) {
+            val ep = source.episodeForPlayback(show, 1100) { error("Full list must not be loaded") }
+            assertEquals("ep-1100-next", ep?.slug)
+        }
+        assertTrue(requests.single().contains("ep=1100&lang=ja-JP"))
+    }
+
+    @Test fun failedBatchIsSharedButExplicitRetryIsImmediate() = runTest {
+        var requests = 0
+        val api = AnivexaSource { requests++; throw java.io.IOException("unavailable") }
+        for (provider in listOf("anipm", "animeonsen", "anihq"))
+            assertTrue(runCatching { api.find(anime, provider) }.isFailure)
+        assertEquals(1, requests)
+        api.invalidate(anime.id)
+        assertTrue(runCatching { api.find(anime, "anipm") }.isFailure)
+        assertEquals(2, requests)
+    }
 }

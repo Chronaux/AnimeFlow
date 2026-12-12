@@ -127,4 +127,37 @@ class PlaybackControllerTest {
         assertNull(controller.consumeNext())
         controller.close()
     }
+
+    @Test fun englishTrackWithinTheGraceWindowWinsAndLateResultsDoNotRestartPlayback() = runTest {
+        val bare = stream("bare", false)
+        val english = stream("english")
+        val sources = Sources(listOf(bare), listOf(english)).apply { waitForBackup = 100 }
+        val controller = PlaybackController(backgroundScope, sources)
+        val request = PlaybackRequest(anime, title, episode)
+        controller.open(request)
+        advanceTimeBy(110); runCurrent()
+        assertEquals(english, controller.state.value.stream)
+        sources.waitForBackup = 4000
+        controller.open(request, force = true)
+        advanceTimeBy(251); runCurrent()
+        assertEquals(bare, controller.state.value.stream)
+        advanceTimeBy(4000); runCurrent()
+        assertEquals(bare, controller.state.value.stream)
+        assertEquals(2, controller.state.value.servers.size)
+        controller.close()
+    }
+
+    @Test fun replayCancelsTheOldCountdownAndAllowsAnotherAtTheNextEnd() = runTest {
+        val controller = PlaybackController(backgroundScope, Sources(listOf(stream("primary"))))
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent()
+        controller.ready(); controller.ended(); runCurrent()
+        controller.replay()
+        advanceTimeBy(6000); runCurrent()
+        assertFalse(controller.state.value.ended)
+        assertNull(controller.consumeNext())
+        controller.ended(); runCurrent()
+        advanceTimeBy(5001); runCurrent()
+        assertEquals(2, controller.consumeNext()?.number)
+        controller.close()
+    }
 }

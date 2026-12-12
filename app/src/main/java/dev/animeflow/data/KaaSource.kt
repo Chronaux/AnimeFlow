@@ -13,7 +13,9 @@ import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
 
 /** KAA adapter only: matching, episode pages and CatStream extraction. */
-class KaaSource : AnimeProvider {
+class KaaSource(
+    private val requestPage: suspend (String) -> JSONObject = { Http.jsonGet(it) }
+) : AnimeProvider {
     override val id = "kaa"
     private val base = "https://kaa.lt"
     private data class CacheEntry<T>(val until: Long, val data: T)
@@ -29,6 +31,18 @@ class KaaSource : AnimeProvider {
         episodesCache.remove(title.slug)
         pageCache.keys.removeAll { it.startsWith(title.slug + ":") }
     }
+    override suspend fun episodeForPlayback(show: ProviderTitle, number: Int,
+        all: suspend () -> List<Episode>): Episode? {
+        if (number !in 1..10000) return null
+        cached(episodesCache[show.slug])?.firstOrNull { it.number == number }?.let { return it }
+        val page = ArrayList<Episode>()
+        try {
+            readEpisodes(episodePage(safeSegment(show.slug), number), page)
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { /* Movie pages can use a separate endpoint. */ }
+        return page.firstOrNull { it.number == number } ?: all().firstOrNull { it.number == number }
+    }
+
     override suspend fun previewEpisode(show: ProviderTitle): Episode? {
         cached(episodesCache[show.slug])?.let { episodes ->
             return episodes.firstOrNull { it.number == 1 } ?: episodes.firstOrNull()
@@ -150,7 +164,7 @@ class KaaSource : AnimeProvider {
         val key = "$slug:$ep"
         return pageLocks.withLock(key) {
             cached(pageCache[key])?.let { return@withLock it }
-            val response = Http.jsonGet("$base/api/show/$slug/episodes?ep=$ep&lang=ja-JP")
+            val response = requestPage("$base/api/show/$slug/episodes?ep=$ep&lang=ja-JP")
             if (pageCache.size > 256) pageCache.clear()
             pageCache[key] = CacheEntry(System.currentTimeMillis() + 240_000, response)
             response

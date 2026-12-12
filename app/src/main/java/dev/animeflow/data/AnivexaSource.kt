@@ -31,8 +31,12 @@ internal class AnivexaSource(
     private data class CacheEntry(val expiresAt: Long, val value: JSONObject)
     private val episodesCache = ConcurrentHashMap<String, CacheEntry>()
     private val indexMutex = KeyedMutex<String>()
+    private val recentErrors = ConcurrentHashMap<String, Long>()
 
-    fun invalidate(id: Int) { episodesCache.keys.removeAll { it.startsWith("$id:") } }
+    fun invalidate(id: Int) {
+        episodesCache.keys.removeAll { it.startsWith("$id:") }
+        recentErrors.keys.removeAll { it.startsWith("$id:") }
+    }
 
     private suspend fun index(anilistId: Int, provider: String): JSONObject {
         val route = batches.firstOrNull { provider in it }?.joinToString("/") ?: provider
@@ -45,7 +49,18 @@ internal class AnivexaSource(
             episodesCache[key]?.takeIf {
                 it.expiresAt > System.currentTimeMillis()
             }?.let { return@withLock it.value }
-            val response = request("$base/episodes/$route/$anilistId?map=false")
+            // Three callers share one batch. A failed batch must not be sent three times in a row.
+            if ((recentErrors[key] ?: 0L) > System.currentTimeMillis())
+                throw java.io.IOException("Индекс временно недоступен")
+            val response = try {
+                request("$base/episodes/$route/$anilistId?map=false")
+            } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (error: Exception) {
+                if (recentErrors.size > 128) recentErrors.clear()
+                recentErrors[key] = System.currentTimeMillis() + 10_000
+                throw error
+            }
+            recentErrors.remove(key)
             if (episodesCache.size >= 128) episodesCache.clear()
             episodesCache[key] =
                 CacheEntry(System.currentTimeMillis() + 5 * 60_000, response)
@@ -142,7 +157,7 @@ internal class AnivexaSource(
                 url = url,
                 referer = referer,
                 origin = origin,
-                server = "${name(provider)} · ${item.optString("server").ifBlank { "HLS" }}",
+                server = "${name(provider)} · ${item.optString("server").ifBlank { format.uppercase() }}",
                 subtitles = (inner + rootSubtitles).distinctBy { it.url },
                 format = format, hardSub = item.optString("subtitleType").equals("hardsub", true)
             )

@@ -27,6 +27,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     private var recovery: Job? = null
     private var preload: Job? = null
     private var countdown: Job? = null
+    private var subtitleGrace: Job? = null
     private var discovering = false
     private val failed = HashSet<StreamKey>()
     private val retried = HashSet<StreamKey>()
@@ -62,8 +63,11 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
             }
             if (epoch != generation) return@launch
             discovering = false
-            if (state.value.stream == null && recovery?.isActive != true)
-                terminal(failure ?: "Нет доступного потока для этой серии с выбранными предпочтениями")
+            if (state.value.stream == null && recovery?.isActive != true) {
+                val last = state.value.servers.firstOrNull(::allowed)
+                if (last != null && state.value.phase == PlaybackPhase.RESOLVING) connect(last)
+                else terminal(failure ?: "Нет доступного потока для этой серии с выбранными предпочтениями")
+            }
         }
     }
     private suspend fun accept(candidates: List<StreamInfo>, epoch: Long) =
@@ -74,14 +78,26 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
                 val servers = StreamRanking.rank(state.value.servers + verified)
                 val enriched = current?.let { old -> servers.firstOrNull { it.key == old.key } ?: old }
                 mutableState.update { it.copy(servers = servers, stream = enriched) }
-                if (current == null && state.value.phase in listOf(PlaybackPhase.RESOLVING, PlaybackPhase.RECOVERING))
-                    servers.firstOrNull(::allowed)?.let(::connect)
+                if (current == null && state.value.phase in listOf(PlaybackPhase.RESOLVING, PlaybackPhase.RECOVERING)) {
+                    val best = servers.firstOrNull(::allowed) ?: return@verifyStreams
+                    // A fast bare CDN should not win a race against a nearly-ready EN track.
+                    // Never postpone an English stream, recovery or a manual selection.
+                    if (state.value.phase == PlaybackPhase.RECOVERING || StreamRanking.hasEnglish(best)) connect(best)
+                    else if (subtitleGrace?.isActive != true) {
+                        subtitleGrace = scope.launch {
+                            delay(250)
+                            if (generation == epoch && state.value.phase == PlaybackPhase.RESOLVING)
+                                state.value.servers.firstOrNull(::allowed)?.let(::connect)
+                        }
+                    }
+                }
             }
         }
         Unit
     }
     private fun allowed(stream: StreamInfo) = stream.key !in failed && (!requireEnglish || StreamRanking.hasEnglish(stream))
     private fun connect(stream: StreamInfo) {
+        subtitleGrace?.cancel()
         mutableState.update { it.copy(stream = stream, phase = PlaybackPhase.CONNECTING,
             error = null, ended = false, revision = it.revision + 1) }
     }
@@ -201,7 +217,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     fun cancelNext() { nextCancelled = true; countdown?.cancel(); mutableState.update { it.copy(nextCountdown = null) } }
     fun consumeNext(): Episode? = state.value.pendingEpisode.also { mutableState.update { row -> row.copy(pendingEpisode = null) } }
     private fun stopJobs() {
-        discovery?.cancel(); episodeJob?.cancel(); recovery?.cancel(); preload?.cancel(); countdown?.cancel()
+        subtitleGrace?.cancel(); discovery?.cancel(); episodeJob?.cancel(); recovery?.cancel(); preload?.cancel(); countdown?.cancel()
         discovering = false
     }
     fun close() { stopJobs(); generation++; mutableState.value = PlaybackState(autoNext = state.value.autoNext) }

@@ -5,6 +5,9 @@ interface AnimeProvider {
     val id: String
     suspend fun search(anime: Anime, onResults: suspend (List<ProviderTitle>) -> Unit = {}): List<ProviderTitle>
     suspend fun episodes(show: ProviderTitle): List<Episode>
+    /** A provider with pagination can resolve the requested episode without loading the entire series. */
+    suspend fun episodeForPlayback(show: ProviderTitle, number: Int,
+        all: suspend () -> List<Episode>): Episode? = all().firstOrNull { it.number == number }
     suspend fun previewEpisode(show: ProviderTitle): Episode? = episodes(show).let { list ->
         list.firstOrNull { it.number == 1 } ?: list.firstOrNull()
     }
