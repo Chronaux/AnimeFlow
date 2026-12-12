@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.animeflow.data.*
 import dev.animeflow.player.EpisodeRow
+import dev.animeflow.player.rememberEpisodeImages
 import kotlinx.coroutines.flow.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.animeflow.ui.state.*
@@ -44,6 +45,7 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
     val sourceError = state.sourceError
     val selected = state.selected
     val episodes = state.episodes
+    val images = rememberEpisodeImages(anime.id, episodes.isNotEmpty())
     val loadingEpisodes = state.loadingEpisodes
     val episodeError = state.episodeError
     val favorite = watch.library[anime.id]?.favorite == true
@@ -151,7 +153,7 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
             }
             items(episodes.filter { episodeQuery.isBlank() || it.number.toString().contains(episodeQuery.trim()) ||
                 it.title.contains(episodeQuery.trim(), true) }, key = { it.slug }) { ep ->
-                Box(Modifier.padding(horizontal = 12.dp)) { EpisodeRow(ep, false, store.position(anime.id, ep.number), play) }
+                Box(Modifier.padding(horizontal = 12.dp)) { EpisodeRow(ep, false, store.position(anime.id, ep.number), play, preview = images[ep.number], anime = details) }
             }
         }
     }

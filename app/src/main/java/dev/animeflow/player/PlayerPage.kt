@@ -179,7 +179,7 @@ fun PlayerPage(
             onRetry = model.controller::loadEpisodes,
             modifier = Modifier.fillMaxWidth().weight(1f), synopsis = anime.synopsis,
             favorite = favorite, onFavorite = { store.toggleFavorite(anime.id) },
-            completed = episodeList.filter { store.isCompleted(anime.id, it.number) }.map { it.number }.toSet(),
+            anime = anime, completed = episodeList.filter { store.isCompleted(anime.id, it.number) }.map { it.number }.toSet(),
             autoNext = autoNext, onAutoNextChange = model::autoNext
         )
     }
@@ -189,7 +189,7 @@ fun PlayerPage(
             episodeList.associate { it.number to store.position(anime.id, it.number) },
             onSelect = { episodeSheet = false; if (it.number != episode.number) onEpisodeChange(it) },
             onRetry = model.controller::loadEpisodes, modifier = Modifier.fillMaxWidth().weight(1f),
-            completed = episodeList.filter { store.isCompleted(anime.id, it.number) }.map { it.number }.toSet())
+            anime = anime, completed = episodeList.filter { store.isCompleted(anime.id, it.number) }.map { it.number }.toSet())
     }
     if (serverSheet) ModalBottomSheet(onDismissRequest = { serverSheet = false }, containerColor = SurfaceOne) {
         Text("Источники просмотра", Modifier.padding(20.dp), fontSize = 20.sp)

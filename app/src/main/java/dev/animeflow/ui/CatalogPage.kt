@@ -234,30 +234,25 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
 @Composable
 internal fun AnimeFeedCard(anime: Anime, onClick: () -> Unit, modifier: Modifier = Modifier,
     favorite: Boolean = false, onSave: (() -> Unit)? = null) {
-    Column(modifier.fillMaxWidth().clickable(onClickLabel = "Открыть ${anime.title}", onClick = onClick)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp))) {
-            AnimeWideArtwork(anime, Modifier.fillMaxSize())
+    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceOne)
+        .clickable(onClickLabel = "Открыть ${anime.title}", onClick = onClick).padding(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        AnimePoster(anime, Modifier.width(108.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val facts = listOfNotNull(anime.year?.toString(), anime.rating?.let { "★ ${"%.1f".format(it / 10.0)}" })
+            if (facts.isNotEmpty()) Text(facts.joinToString("   "), color = Accent, fontSize = 12.sp)
+            Text(anime.title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
+                maxLines = 3, lineHeight = 21.sp, overflow = TextOverflow.Ellipsis)
             val label = listOfNotNull(statusLabel(anime.status), anime.episodes?.let { "$it сер." },
                 anime.durationMinutes?.let { "$it мин." }).joinToString(" · ")
-            if (label.isNotBlank()) Text(label, color = Color.White, fontSize = 11.sp,
-                fontWeight = FontWeight.Medium, modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
-                    .background(Color.Black.copy(alpha = .8f), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 7.dp, vertical = 3.dp))
+            if (label.isNotBlank()) Text(label, color = Muted, fontSize = 12.sp)
+            if (anime.genres.isNotEmpty()) Text(anime.genres.take(3).joinToString(" · ") { localizedGenre(it) },
+                color = Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            AnimePoster(anime, Modifier.width(36.dp))
-            Column(Modifier.weight(1f)) {
-                Text(anime.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
-                    maxLines = 2, lineHeight = 21.sp, overflow = TextOverflow.Ellipsis)
-                val facts = listOfNotNull(anime.year?.toString(), anime.rating?.let { "★ ${"%.1f".format(it / 10.0)}" },
-                    anime.genres.firstOrNull()?.let(::localizedGenre))
-                Text(facts.joinToString(" · "), color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (onSave != null) IconButton(onClick = onSave) {
-                Icon(if (favorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                    if (favorite) "Убрать из избранного" else "Сохранить в избранное",
-                    tint = if (favorite) Accent else Color.White)
-            }
+        if (onSave != null) IconButton(onClick = onSave, modifier = Modifier.align(Alignment.Top)) {
+            Icon(if (favorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                if (favorite) "Убрать из избранного" else "Сохранить в избранное",
+                tint = if (favorite) Accent else Color.White)
         }
     }
 }
@@ -277,8 +272,7 @@ internal fun ContinueWatchingStrip(store: WatchStore, onOpen: (Anime) -> Unit) {
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SurfaceOne)
                 .clickable(onClickLabel = "Продолжить ${anime.title}") { onOpen(anime) }.padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                AnimeWideArtwork(anime, Modifier.width(138.dp).aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(8.dp)))
+                AnimePoster(anime, Modifier.width(80.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(anime.title, fontWeight = FontWeight.Medium, fontSize = 13.sp,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -293,9 +287,8 @@ internal fun ContinueWatchingStrip(store: WatchStore, onOpen: (Anime) -> Unit) {
         } else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             recent.forEach { anime ->
-                Column(Modifier.width(174.dp).clickable(onClickLabel = "Продолжить ${anime.title}") { onOpen(anime) }) {
-                    AnimeWideArtwork(anime, Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(10.dp)))
+                Column(Modifier.width(112.dp).clickable(onClickLabel = "Продолжить ${anime.title}") { onOpen(anime) }) {
+                    AnimePoster(anime, Modifier.fillMaxWidth())
                     Text(anime.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 4.dp))
                     val ep = store.episode(anime.id)

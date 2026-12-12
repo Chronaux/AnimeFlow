@@ -30,6 +30,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import dev.animeflow.data.Anime
+import dev.animeflow.data.EpisodeArt
 import dev.animeflow.data.Episode
 import dev.animeflow.ui.*
 
@@ -47,8 +49,10 @@ internal fun PlayerEpisodes(
     modifier: Modifier = Modifier, synopsis: String = "", favorite: Boolean = false,
     onFavorite: (() -> Unit)? = null,
     completed: Set<Int> = emptySet(), autoNext: Boolean = true,
-    onAutoNextChange: ((Boolean) -> Unit)? = null
+    onAutoNextChange: ((Boolean) -> Unit)? = null,
+    anime: Anime? = null
 ) {
+    val images = rememberEpisodeImages(anime?.id, episodes.isNotEmpty())
     var query by rememberSaveable(title) { mutableStateOf("") }
     var descriptionExpanded by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -139,24 +143,21 @@ internal fun PlayerEpisodes(
         }
         itemsIndexed(filtered, key = { _, episode -> "episode:${episode.slug}" }) { _, episode ->
             EpisodeRow(episode, episode.number == current.number, positions[episode.number] ?: 0L,
-                select, episode.number in completed)
+                select, episode.number in completed, images[episode.number], anime)
         }
     }
 }
 
 @Composable
 internal fun EpisodeRow(episode: Episode, active: Boolean, position: Long, onSelect: (Episode) -> Unit,
-    completed: Boolean = false) {
+    completed: Boolean = false, preview: String? = null, anime: Anime? = null) {
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                 .background(if (active) SurfaceOne else Color.Transparent)
                 .clickable(enabled = !active, onClickLabel = "Смотреть серию ${episode.number}") { onSelect(episode) }
                 .padding(vertical = 9.dp, horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.width(112.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)).background(SurfaceTwo)) {
-                    if (episode.thumbnail.isNotBlank()) AsyncImage(model = episode.thumbnail, contentDescription = null,
-                        contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    else Text("${episode.number}", color = if (active) Accent else Muted,
-                        fontSize = 20.sp, fontWeight = FontWeight.Medium, modifier = Modifier.align(Alignment.Center))
+                    EpisodeImage(episode, preview, anime, active)
                     val durationMs = episode.durationSeconds?.takeIf { it > 0 }?.times(1000L)
                         ?: episode.durationMinutes?.takeIf { it > 0 }?.times(60_000L)
                     if (!completed && position > 0 && durationMs != null) {
@@ -183,4 +184,27 @@ internal fun EpisodeRow(episode: Episode, active: Boolean, position: Long, onSel
                 if (active) Icon(Icons.Default.Equalizer, null, tint = Accent, modifier = Modifier.size(18.dp))
                 else if (completed) Icon(Icons.Default.CheckCircle, "Просмотрено", tint = Accent, modifier = Modifier.size(18.dp))
             }
+}
+
+@Composable
+internal fun rememberEpisodeImages(id: Int?, enabled: Boolean): Map<Int, String> = key(id) {
+    produceState<Map<Int, String>>(emptyMap(), enabled) {
+        if (enabled && id != null && id > 0) value = EpisodeArt.load(id)
+    }.value
+}
+
+@Composable
+private fun BoxScope.EpisodeImage(episode: Episode, preview: String?, anime: Anime?, active: Boolean) {
+    val urls = remember(episode.thumbnail, preview, anime?.banner, anime?.cover) {
+        listOfNotNull(episode.thumbnail, preview, anime?.banner, anime?.cover).filter { it.isNotBlank() }.distinct()
+    }
+    var failed by remember(episode.slug, episode.thumbnail, anime?.id) { mutableStateOf(emptySet<String>()) }
+    val url = urls.firstOrNull { it !in failed }
+    if (url != null) {
+        AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(), onError = { failed = failed + url })
+    } else {
+        Text("${episode.number}", color = if (active) Accent else Muted,
+            fontSize = 20.sp, fontWeight = FontWeight.Medium, modifier = Modifier.align(Alignment.Center))
+    }
 }
