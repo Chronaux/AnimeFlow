@@ -43,7 +43,7 @@ class KaaSourceQueryTest {
             {"title":"Episode 2","thumbnail":"http://cdn.example/2"},
             {"title":"Ep. 03","thumbnail":"https://cdn.example/3"}
         ]""")
-        assertEquals(mapOf(12 to "https://cdn.example/12", 3 to "https://cdn.example/3"), episodeImages(rows))
+        assertEquals(mapOf(12 to "https://cdn.example/12", 3 to "https://cdn.example/3"), streamingMetadata(rows).mapValues { it.value.thumbnail })
     }
     @Test fun explicitSeasonsAndSpecialsCannotWinByFuzzyTitleAlone() {
         val show = Anime(1,"Show Season 2","Show Season 2","Show 2nd Season","","","",2025,90,12,emptyList(),format="TV")

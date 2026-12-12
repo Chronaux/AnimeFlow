@@ -17,6 +17,7 @@ import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.animeflow.data.Episode
+import dev.animeflow.data.EpisodeArt
 import dev.animeflow.data.Anime
 import dev.animeflow.data.AniPmSource
 import dev.animeflow.data.WatchStore
@@ -50,6 +51,58 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class PlayerUiTest {
     @get:Rule val compose = createComposeRule()
+    @Test fun compactEpisodeListWithLiveSeasonMetadata() {
+        val show = Anime(140960, "SPY x FAMILY", "SPY x FAMILY", "SPY x FAMILY",
+            "A spy assembles a family for his mission.", "", "", 2022, null, 12, emptyList(), malId = 50265)
+        val episodes = (1..12).map { Episode(it, "ep$it", "Episode $it", durationSeconds = 1465) }
+        // Network availability is diagnostic. The same layout must work offline.
+        val rows = runBlocking { EpisodeArt.load(show.id, show.malId, show.episodes) }
+        val dir = File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null), "player-ui")
+        dir.mkdirs()
+        File(dir, "episode-titles.txt").writeText(episodes.joinToString("\n") {
+            "${it.number} ${rows[it.number]?.title.orEmpty()}"
+        })
+        var favorite by mutableStateOf(false)
+        compose.setContent { TestScene {
+            BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding()) {
+                // Reproduce the 394 × 790 dp area between the system bars.
+                val scale = minOf(constraints.maxWidth / 394f, constraints.maxHeight / 790f)
+                CompositionLocalProvider(LocalDensity provides Density(scale, 1f)) {
+                    Column(Modifier.size(394.dp, 790.dp)) {
+                        PlayerChrome(PlayerChromeState(98_000, 1_449_000, canSeek = true), 1, false,
+                            onPlayPause = {}, onSeek = {}, onSkip = {}, onToggleFullscreen = {},
+                            onInteraction = {}, onScrubbing = {}, settings = {
+                                PlayerIconButton(Icons.Default.Settings, "Настройки плеера", {})
+                            }, modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                            title = show.title, onMinimize = {}, onAutoNextChange = {},
+                            onCaptions = {}, onNextEpisode = {}, onServers = {}, serverCount = 6)
+                        Row(Modifier.fillMaxWidth().height(40.dp).background(dev.animeflow.ui.SurfaceOne)
+                            .padding(horizontal = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Text("Ani.pm · soft-subs", Modifier.weight(1f))
+                            Text("1080p · English", color = dev.animeflow.ui.Iris)
+                        }
+                        PlayerEpisodes(show.title, episodes.first(), episodes, false, null, emptyMap(),
+                            onSelect = {}, onRetry = {}, modifier = Modifier.weight(1f), synopsis = show.synopsis,
+                            favorite = favorite, onFavorite = { favorite = !favorite }, anime = show)
+                    }
+                }
+            }
+        } }
+        compose.onNodeWithTag("player-episode-search").assertDoesNotExist()
+        compose.onNodeWithText("Episode 1", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("episode-5").assertIsDisplayed()
+        val fifth = compose.onNodeWithTag("episode-5").fetchSemanticsNode()
+        assertTrue(fifth.boundsInRoot.height >= fifth.size.height - 1f)
+        rows[1]?.title?.takeIf { it.isNotBlank() }?.let { name ->
+            compose.waitUntil(5000) { compose.onAllNodesWithText(name, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        }
+        screenshot("spy-family-episodes")
+        compose.onNodeWithContentDescription("В избранное").performClick()
+        compose.onNodeWithContentDescription("Убрать из избранного").assertExists()
+        compose.onNodeWithContentDescription("Описание").performClick()
+        compose.onNodeWithText(show.synopsis).assertIsDisplayed()
+    }
+
 
     private fun screenshot(name: String, fullWindow: Boolean = false) {
         compose.waitForIdle()
@@ -97,12 +150,13 @@ class PlayerUiTest {
         screenshot("player-portrait")
         compose.onNodeWithContentDescription("Следующая серия").performClick()
         compose.runOnIdle { assertEquals(4,current.number) }
+        compose.onNodeWithContentDescription("Поиск серий").performClick()
         compose.onNodeWithTag("player-episode-search").performTextInput("17")
-        compose.onNodeWithText("Серия 17", useUnmergedTree=true).performScrollTo().performClick()
-        compose.runOnIdle { assertEquals(17,current.number) }
-        compose.onAllNodesWithText("Серия 17", useUnmergedTree=true).assertCountEquals(2)
-        compose.onNodeWithTag("player-episode-search").assertIsNotFocused()
         screenshot("episode-search")
+        compose.onNodeWithTag("episode-17").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(17,current.number) }
+        compose.onNodeWithTag("episode-17").assertIsDisplayed()
+        compose.onNodeWithTag("player-episode-search").assertDoesNotExist()
         compose.onNodeWithContentDescription("Во весь экран").performClick()
         compose.runOnIdle { assertTrue(fullscreen) }
     }

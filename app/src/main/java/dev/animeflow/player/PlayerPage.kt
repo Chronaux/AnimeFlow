@@ -175,8 +175,7 @@ fun PlayerPage(
             onRetry = model.controller::loadEpisodes,
             modifier = Modifier.fillMaxWidth().weight(1f), synopsis = anime.synopsis,
             favorite = favorite, onFavorite = { store.toggleFavorite(anime.id) },
-            anime = anime, blur = watch.profile.blur,
-            autoNext = autoNext, onAutoNextChange = model::autoNext
+            anime = anime, blur = watch.profile.blur
         )
     }
     if (episodeSheet) ModalBottomSheet(onDismissRequest = { episodeSheet = false },
@@ -185,7 +184,7 @@ fun PlayerPage(
             watch.progress,
             onSelect = { episodeSheet = false; if (it.number != episode.number) onEpisodeChange(it) },
             onRetry = model.controller::loadEpisodes, modifier = Modifier.fillMaxWidth().weight(1f),
-            anime = anime, blur = watch.profile.blur)
+            anime = anime, blur = watch.profile.blur, inSheet = true)
     }
     if (serverSheet) ModalBottomSheet(onDismissRequest = { serverSheet = false }, shape = SheetShape, containerColor = SurfaceOne) {
         FlowTitle("Источники просмотра", Modifier.padding(horizontal = 20.dp), servers.size)

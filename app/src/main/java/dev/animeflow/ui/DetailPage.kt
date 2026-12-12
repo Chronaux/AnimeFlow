@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.animeflow.data.*
 import dev.animeflow.player.EpisodeRow
-import dev.animeflow.player.rememberEpisodeImages
+import dev.animeflow.player.rememberEpisodeMetadata
 import kotlinx.coroutines.flow.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.animeflow.ui.state.*
@@ -42,11 +42,11 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
     val sourceError = state.sourceError
     val selected = state.selected
     val episodes = state.episodes
-    val images = rememberEpisodeImages(anime.id, episodes.isNotEmpty())
     val loadingEpisodes = state.loadingEpisodes
     val episodeError = state.episodeError
     val favorite = watch.library[anime.id]?.favorite == true
     val details = state.anime?.takeIf { it.id == anime.id } ?: anime
+    val metadata = rememberEpisodeMetadata(details, episodes.isNotEmpty())
     val detailsError = state.detailsError
     var group by rememberSaveable(anime.id) { mutableIntStateOf(-2) }
     var hideWatched by rememberSaveable(anime.id) { mutableStateOf(false) }
@@ -187,12 +187,12 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
                 grouped && chosen >= 0 -> (ep.number - 1) / 50 == chosen
                 term.isEmpty() -> true
                 term.toIntOrNull() != null -> ep.number == term.toIntOrNull()
-                else -> ep.title.contains(term, true)
+                else -> ep.displayTitle(metadata[ep.number]).contains(term, true)
             } }, key = { it.number }) { ep ->
                 val done = watch.progress[anime.id to ep.number]?.completed == true
                 Box(Modifier.padding(horizontal = 12.dp)) {
                     EpisodeRow(ep, false, store.position(anime.id, ep.number), play, completed = done,
-                        preview = images[ep.number], anime = details, blur = watch.profile.blur,
+                        metadata = metadata[ep.number], anime = details, blur = watch.profile.blur,
                         onToggle = { store.setCompleted(anime.id, ep.number, !done) })
                 }
             }
