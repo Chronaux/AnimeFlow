@@ -306,9 +306,22 @@ class SourceResolver(
 
     override suspend fun refresh(anime: Anime, stream: StreamInfo): List<StreamInfo> {
         val owner = stream.owner ?: throw SourceException(SourceFailure("", SourceFailureKind.NO_STREAM, "Неизвестное происхождение потока"))
-        reject(stream)
-        provider(owner.title).invalidate(anime.id)
-        return streams(owner.title, owner.episode)
+        val key = streamKey(owner.title, owner.episode)
+        return streamLocks.withLock(key) {
+            // All variants for this provider/episode may belong to the old network.
+            // Neither previous probes nor cached EN tracks can validate a renewed session.
+            val adapter = provider(owner.title)
+            adapter.invalidate(anime.id)
+            extractionComplete.remove(key)
+            verifiedCache.remove(key)
+            StreamRanking.invalidate(stream)
+            val rows = adapter.streams(owner.title, owner.episode).map {
+                StreamRanking.invalidate(it)
+                it.copy(owner = owner, latencyMs = null)
+            }
+            extractionComplete[key] = now() + 90_000
+            StreamRanking.rank(rows)
+        }
     }
     override fun preparedFor(show: ProviderTitle, episode: Episode, current: StreamInfo?): Long {
         val preferred = current?.owner?.title

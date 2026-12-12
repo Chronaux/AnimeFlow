@@ -116,7 +116,7 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
         if (!sameEpisode) skips.clear()
         val wanted = if (sameEpisode && old != null) (if (foreground) old.playWhenReady else resumeWanted) else true
         releasePlayer()
-        pausedAt = null
+        pausedAt = if (wanted && foreground) null else SystemClock.elapsedRealtime()
         this.animeId = animeId; this.episode = episode; this.stream = stream; this.revision = revision
         val selector = DefaultTrackSelector(app).apply {
             parameters = buildUponParameters().setPreferredAudioLanguages(store.audioLanguage(), "ja", "jpn")

@@ -203,8 +203,9 @@ class PlaybackControllerTest {
         val revision = controller.state.value.revision
         controller.checkSession(pausedMs = 89_999); runCurrent()
         assertEquals(0, sources.refreshes)
-        for (replacement in listOf(active, stream("bare", false), stream("low").copy(maxVideoHeight = 480))) {
-            sources.refreshed = listOf(replacement)
+        for (replacement in listOf(listOf(stream("other").copy(latencyMs = 1), active),
+            listOf(stream("bare", false)), listOf(stream("low").copy(maxVideoHeight = 480)))) {
+            sources.refreshed = replacement
             controller.checkSession(pausedMs = 90_000); runCurrent()
             assertEquals(active, controller.state.value.stream)
             assertEquals(revision, controller.state.value.revision)
@@ -234,8 +235,9 @@ class PlaybackControllerTest {
 
     @Test fun validatedNetworkOnlyRenewsBrokenLinksAndHonorsBackgroundAndManualChoice() = runTest {
         val active = stream("active")
-        val backup = stream("manual")
-        val sources = Sources(listOf(active), listOf(backup)).apply { refreshed = listOf(stream("fresh")) }
+        val backup = stream("manual").copy(owner = StreamOwner(title.copy(provider = "reserve"), episode))
+        val stale = stream("stale")
+        val sources = Sources(listOf(active, stale), listOf(backup)).apply { refreshed = listOf(stream("fresh")) }
         val controller = PlaybackController(backgroundScope, sources)
         controller.open(PlaybackRequest(anime, title, episode)); runCurrent(); controller.ready()
         controller.networkRestored(); runCurrent()
@@ -245,6 +247,7 @@ class PlaybackControllerTest {
         assertEquals(1, sources.probes)
         controller.onStart(); runCurrent()
         assertEquals("fresh", controller.state.value.stream?.server)
+        assertEquals(setOf("fresh", "manual"), controller.state.value.servers.map { it.server }.toSet())
         controller.ready()
         sources.refreshDelay = 2000; sources.refreshed = listOf(stream("late"))
         controller.networkRestored(); runCurrent()

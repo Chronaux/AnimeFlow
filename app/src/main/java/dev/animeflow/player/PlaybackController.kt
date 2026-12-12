@@ -255,7 +255,10 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
         // An unchanged manifest can get a different subtitle token. Do not merge expired tracks back in.
         val replaced = verified.mapTo(mutableSetOf(old.key)) { it.key }
         mutableState.update { row ->
-            row.copy(servers = StreamRanking.rank(row.servers.filterNot { it.key in replaced } + verified, sources::score))
+            val retained = row.servers.filterNot {
+                it.key in replaced || (old.owner != null && it.owner == old.owner)
+            }
+            row.copy(servers = StreamRanking.rank(retained + verified, sources::score))
         }
     }
 
@@ -286,12 +289,15 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
                     if (generation != epoch || !foreground || state.value.revision != value.revision ||
                         state.value.ended || state.value.stream?.key != stream.key) return@withTimeoutOrNull
                     val current = state.value.stream ?: return@withTimeoutOrNull
-                    val choice = StreamRanking.rank(verified, sources::score).firstOrNull {
+                    val eligible = StreamRanking.rank(verified, sources::score).filter {
                         allowed(it) && (!StreamRanking.hasEnglish(current) || StreamRanking.hasEnglish(it)) &&
                             VideoQuality.tier(it.maxVideoHeight) >= VideoQuality.tier(current.maxVideoHeight)
-                    } ?: return@withTimeoutOrNull
-                    if (choice.key == current.key && choice.subtitles == current.subtitles) return@withTimeoutOrNull
+                    }
+                    val choice = eligible.firstOrNull { it.key == current.key }
+                        ?: eligible.firstOrNull { it.server == current.server }
+                        ?: eligible.firstOrNull() ?: return@withTimeoutOrNull
                     replaceServers(current, verified)
+                    if (choice.key == current.key && choice.subtitles == current.subtitles) return@withTimeoutOrNull
                     connect(choice)
                 }
             } catch (cancel: CancellationException) { throw cancel }

@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.animeflow.data.Episode
@@ -24,6 +25,7 @@ import dev.animeflow.ui.AnimeFeedCard
 import dev.animeflow.ui.AnimeCompactCard
 import dev.animeflow.ui.AnimeWideArtwork
 import dev.animeflow.ui.CatalogTransition
+import dev.animeflow.ui.ContinueWatchingStrip
 import dev.animeflow.ui.state.Page
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
@@ -158,6 +160,37 @@ class PlayerUiTest {
             cancel()
         }
         compose.runOnIdle { assertEquals(listOf(2f, 1.25f), changes) }
+    }
+
+    @Test fun continueStripSeparatesPlaybackFromDetailsForBothLayouts() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "resume-test-${java.util.UUID.randomUUID()}"
+        val store = WatchStore(context, name, "$name-legacy")
+        val anime = Anime(50, "First", "First", "", "", "", "", 2025, 85, 12, emptyList())
+        val actions = mutableListOf<String>()
+        try {
+            runBlocking { store.awaitReady() }
+            compose.runOnUiThread { store.recordWatch(anime); store.save(50, 3, 60_000) }
+            compose.setContent { TestScene {
+                Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                    ContinueWatchingStrip(store, { actions += "play ${it.id}" }, { actions += "info ${it.id}" })
+                }
+            } }
+            compose.onNodeWithText("Продолжить").performClick()
+            compose.onNodeWithContentDescription("О тайтле First").performClick()
+            compose.runOnIdle {
+                store.recordWatch(anime.copy(id = 51, title = "Second"))
+                store.markCompleted(51, 4)
+            }
+            compose.onNodeWithText("Далее · серия 5").performClick()
+            compose.onNodeWithContentDescription("О тайтле Second").performClick()
+            compose.runOnIdle { assertEquals(listOf("play 50", "info 50", "play 51", "info 51"), actions) }
+            screenshot("continue-watching")
+        } finally {
+            runBlocking { store.shutdown() }
+            context.deleteDatabase("$name.db")
+            context.preferencesDataStoreFile("$name-settings").delete()
+        }
     }
 
     @Test fun catalogUsesCompactWideFeedCards() {

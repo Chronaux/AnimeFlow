@@ -104,6 +104,19 @@ class SourceResolverTest {
         assertEquals(0, primary.invalidations)
         assertEquals(1, backup.invalidations)
     }
+    @Test fun refreshDoesNotReturnAnOldReserveWithCachedLatencyOrAnExpiredTrack() = runTest {
+        val adapter = Adapter("a")
+        val resolver = resolver(StandardTestDispatcher(testScheduler), adapter)
+        val title = ProviderTitle("slug","Title","",2026,100,"a")
+        val first = resolver.streams(title, Episode(1,"ep1","One")).single()
+        val reserve = first.copy(url = "https://old.example/reserve.m3u8")
+        val stale = first.copy(subtitles = listOf(SubtitleTrack("en","English","https://old.example/sub.vtt")))
+        resolver.verifyStreams(listOf(stale, reserve)) {}
+        val renewed = resolver.refresh(anime, stale)
+        assertEquals(listOf(first), renewed)
+        assertNull(renewed.single().latencyMs)
+        assertEquals(2, adapter.extractions)
+    }
     @Test fun retryInvalidatesPartiallyDiscoveredTitleBeforeSlowProvidersFinish() = runTest {
         val fast = Adapter("fast"); val slow = Adapter("slow", 10_000)
         val resolver = resolver(StandardTestDispatcher(testScheduler), fast, slow)
