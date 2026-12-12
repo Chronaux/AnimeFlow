@@ -36,6 +36,7 @@ object UpdateRepository {
     const val UPDATES_REPOSITORY = "Chronaux/AnimeFlow-Updates"
     private const val MAX_APK_BYTES = 200L * 1024 * 1024
     private val client = OkHttpClient.Builder()
+        .followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .callTimeout(6, TimeUnit.MINUTES)
@@ -74,9 +75,9 @@ object UpdateRepository {
                     val result = runCatching {
                         response.use {
                             if (!it.isSuccessful) throw IOException("Сервер обновлений: HTTP ${it.code}")
-                            val manifest = it.body?.string()?.take(64_000)
-                                ?: throw IOException("Пустой ответ сервера обновлений")
-                            parseLatestRelease(manifest, current)
+                            val source = it.body?.source() ?: throw IOException("Пустой ответ сервера обновлений")
+                            if (source.request(64_001L)) throw IOException("Слишком большой манифест")
+                            parseLatestRelease(source.readUtf8(), current)
                         }
                     }
                     continuation.resumeWith(result)
@@ -90,6 +91,7 @@ object UpdateRepository {
         release: UpdateRelease,
         progress: suspend (Int) -> Unit
     ): File = withContext(Dispatchers.IO) {
+        if (release.versionCode <= installedVersion(context)) throw IOException("Версия уже установлена")
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val apk = File(dir, "AnimeFlow-${release.versionName}.apk")
         val partial = File(dir, "AnimeFlow-${release.versionName}.part")
@@ -138,9 +140,15 @@ object UpdateRepository {
             }
             // Android package parser can require the .apk extension.
             if (!partial.renameTo(apk)) throw IOException("Не удалось сохранить APK")
-            val packageInfo = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
-            if (packageInfo == null || packageInfo.packageName != context.packageName ||
-                packageInfo.longVersionCode != release.versionCode) {
+            val flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            val packageInfo = context.packageManager.getPackageArchiveInfo(apk.absolutePath, flags)
+            val installed = context.packageManager.getPackageInfo(context.packageName, flags)
+            val trusted = installed.signingInfo?.apkContentsSigners?.toSet().orEmpty()
+            if (trusted.isEmpty() || trusted != packageInfo?.signingInfo?.apkContentsSigners?.toSet())
+                throw IOException("Подпись APK не совпадает с установленным приложением")
+            if (packageInfo.packageName != context.packageName ||
+                packageInfo.longVersionCode != release.versionCode || packageInfo.versionName != release.versionName ||
+                packageInfo.longVersionCode <= installed.longVersionCode) {
                 throw IOException("APK содержит другой пакет или номер версии")
             }
             withContext(Dispatchers.Main) { progress(100) }

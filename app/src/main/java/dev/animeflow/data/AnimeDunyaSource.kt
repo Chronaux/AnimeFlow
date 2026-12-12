@@ -3,12 +3,11 @@ package dev.animeflow.data
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
-import java.util.concurrent.ConcurrentHashMap
 
 /** Independent MAL-ID adapter: does not rely on the availability of Anivexa. */
 internal class AnimeDunyaSource {
     private val base = "https://anime-dunya.com"
-    private val cache = ConcurrentHashMap<String, Pair<Long, List<Episode>>>()
+    private val cache = BoundedCache<String, Pair<Long, List<Episode>>>(64)
     private val locks = KeyedMutex<String>()
 
     fun invalidate() { cache.clear() }
@@ -32,7 +31,6 @@ internal class AnimeDunyaSource {
                     .firstOrNull { it.optString("language") == "en" } }
                 Episode(number, number.toString(), english?.optString("title").orEmpty())
             }.distinctBy { it.number }.sortedBy { it.number }
-            if (cache.size >= 64) cache.clear()
             cache[show.slug] = (System.currentTimeMillis() + 240_000) to result
             result
         }

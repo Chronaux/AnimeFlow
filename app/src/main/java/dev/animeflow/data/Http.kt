@@ -34,7 +34,9 @@ internal data class StreamProbe(val latencyMs: Long, val maxVideoHeight: Int?)
 
 internal object Http {
     private val client = OkHttpClient.Builder()
+        .apply { if (dev.animeflow.BuildConfig.DEBUG) eventListener(dev.animeflow.diagnostics.DebugStats) }
         .dispatcher(Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = 8 })
+        .followSslRedirects(false)
         .connectTimeout(7, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .callTimeout(18, TimeUnit.SECONDS)
@@ -47,6 +49,17 @@ internal object Http {
         .readTimeout(3, TimeUnit.SECONDS)
         .callTimeout(4, TimeUnit.SECONDS)
         .build()
+
+    suspend fun playlist(url: String, stream: StreamInfo): Pair<String, String> {
+        require(AnivexaSource.safeHttps(url))
+        val request = Request.Builder().url(url).header("Referer", stream.referer).header("Origin", stream.origin)
+            .header("User-Agent", "Mozilla/5.0 (Android; AnimeFlow)").build()
+        return probeClient.newCall(request).readCancellable { response ->
+            val source = response.body?.source() ?: throw IOException()
+            if (!response.isSuccessful || source.request(262_145L)) throw IOException()
+            response.request.url.toString() to source.readUtf8()
+        }
+    }
 
     suspend fun probeLatency(stream: StreamInfo): Long? = probeStream(stream)?.latencyMs
 
@@ -102,14 +115,12 @@ internal object Http {
     private suspend fun readJson(request: Request): JSONObject = withContext(Dispatchers.IO) {
         client.newCall(request.newBuilder().header("Accept", "application/json")
             .header("User-Agent", "AnimeFlow (Android)").build()).readCancellable { response ->
-            val value = response.body?.string().orEmpty()
+            val source = response.body?.source() ?: throw IOException("Пустой ответ")
+            if (source.request(6_291_457L)) throw IOException("Ответ слишком большой")
+            val value = source.readUtf8()
             if (!response.isSuccessful) {
-                val detail = runCatching {
-                    JSONObject(value).optJSONArray("errors")?.optJSONObject(0)
-                        ?.optString("message").orEmpty().take(200)
-                }.getOrDefault("")
                 if (response.code == 429) throw IOException("Лимит запросов. Повторите через ${response.header("Retry-After") ?: "60"} с.")
-                throw IOException("HTTP ${response.code}" + if (detail.isBlank()) "" else " — $detail")
+                throw IOException("HTTP ${response.code}")
             }
             JSONObject(value.ifBlank { "{}" })
         }

@@ -21,6 +21,14 @@ import dev.animeflow.data.AniPmSource
 import dev.animeflow.data.WatchStore
 import dev.animeflow.data.StreamRanking
 import dev.animeflow.ui.AnimeFeedCard
+import dev.animeflow.ui.AnimeCompactCard
+import dev.animeflow.ui.AnimeWideArtwork
+import dev.animeflow.ui.CatalogTransition
+import dev.animeflow.ui.state.Page
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Text
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
@@ -149,6 +157,39 @@ class PlayerUiTest {
         compose.runOnIdle { assertTrue(opened) }
     }
 
+    @Test fun posterTransitionsFromListAndGridAtLargeFont() {
+        val artwork = "android.resource://dev.animeflow/${dev.animeflow.R.drawable.ic_launcher_foreground}"
+        val anime = Anime(1, "Тестовый тайтл", "", "", "", artwork, artwork, 2023, 93, 28, emptyList())
+        var screen by mutableStateOf<Page>(Page.Home)
+        var grid by mutableStateOf(false)
+        compose.setContent { TestScene {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.4f)) {
+                Column(Modifier.widthIn(max = 320.dp).statusBarsPadding()) {
+                    CatalogTransition(screen) { page ->
+                        if (page is Page.Detail) {
+                            Column {
+                                AnimeWideArtwork(page.anime, Modifier.fillMaxWidth().aspectRatio(1.9f))
+                                TextButton(onClick = { screen = Page.Home }) { Text("К каталогу") }
+                            }
+                        } else {
+                            val open = { screen = Page.Detail(anime) }
+                            if (grid) Box(Modifier.width(136.dp)) { AnimeCompactCard(anime, open) }
+                            else AnimeFeedCard(anime, open)
+                        }
+                    }
+                }
+            }
+        } }
+        repeat(2) { pass ->
+            compose.runOnIdle { grid = pass == 1 }
+            compose.onNodeWithText(anime.title).assertIsDisplayed().performClick()
+            compose.onNodeWithText("К каталогу").assertIsDisplayed()
+            if (pass == 0) screenshot("poster-large-font")
+            compose.onNodeWithText("К каталогу").performClick()
+            compose.onNodeWithText(anime.title).assertIsDisplayed()
+        }
+    }
+
     @Test fun liveBackupCanPlayJapaneseVideoWithEnglishSubtitlesWhenCdnIsReachable() {
         val anime = Anime(154587,"Frieren: Beyond Journey’s End","Frieren: Beyond Journey’s End","Sousou no Frieren","","","",2023,93,28,listOf("Adventure"),52991)
         val stream = runBlocking {
@@ -165,6 +206,8 @@ class PlayerUiTest {
         val store = app.container.store
         runBlocking { store.awaitReady() }
         store.save(anime.id,1,0)
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val frameTime = java.util.concurrent.atomic.AtomicLong(-1)
         val ready = AtomicBoolean(false)
         val firstFrame = AtomicBoolean(false)
         val failure = AtomicReference<String?>(null)
@@ -172,18 +215,29 @@ class PlayerUiTest {
             Column(Modifier.fillMaxSize().statusBarsPadding()) {
                 EmbeddedPlayer(candidate,anime.id,1,store,listOf(candidate),onSelectServer={},
                     onStreamFailed={_,reason->failure.set(reason)},fullscreen=false,onToggleFullscreen={},
-                    title=anime.title,onBack={},onReady={ready.set(true)},onFirstFrame={firstFrame.set(true)})
+                    title=anime.title,onBack={},onReady={ready.set(true)},onFirstFrame={
+                        frameTime.compareAndSet(-1, android.os.SystemClock.elapsedRealtime() - startedAt)
+                        firstFrame.set(true)
+                    })
             }
         } }
         compose.waitUntil(timeoutMillis=45_000) { failure.get()!=null || (ready.get() && firstFrame.get() && store.position(anime.id,1)>1000) }
         assertNull("Playback error",failure.get())
         assertTrue(ready.get())
         assertTrue("Video must render a real frame",firstFrame.get())
+        InstrumentationRegistry.getInstrumentation().sendStatus(2, android.os.Bundle().apply {
+            putString("render_ms", frameTime.get().toString())
+        })
         compose.onAllNodesWithText("English",substring=true).onFirst().assertExists()
         assertTrue("Playback position must advance",store.position(anime.id,1)>1000)
+        // A first frame and a saved position do not imply that the controls have auto-hidden.
+        // Tapping an already visible overlay hides the very button we want to exercise.
+        val controls = compose.onAllNodesWithContentDescription("Настройки плеера")
+        compose.waitUntil(timeoutMillis = 12_000) { controls.fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithTag("player-gesture-surface").performTouchInput { click(Offset(width*.95f,height*.45f)) }
+        compose.waitUntil(timeoutMillis = 4_000) { controls.fetchSemanticsNodes().isNotEmpty() }
         screenshot("live-backup-player",fullWindow=true)
-        compose.onNodeWithContentDescription("Настройки плеера").performClick()
+        compose.onNodeWithContentDescription("Настройки плеера").assertIsDisplayed().performClick()
         compose.onNodeWithText("Качество · Авто").performClick()
         compose.onNodeWithText("Авто · адаптивное").assertIsDisplayed()
         screenshot("player-quality-sheet",fullWindow=true)
@@ -235,5 +289,40 @@ class PlayerUiTest {
             assertEquals(setOf(true, false), sides)
             assertEquals(0L, seek)
         }
+    }
+
+    @Test fun horizontalDragSeeksOnceOnRelease() {
+        val seeks = mutableListOf<Long>()
+        compose.setContent { TestScene {
+            PlayerGestureSurface(true, onTap = {}, onSkip = { seeks += it }, onHoldSpeed = {},
+                modifier = Modifier.fillMaxSize())
+        } }
+        compose.onNodeWithTag("player-gesture-surface").performTouchInput { swipeRight() }
+        compose.runOnIdle { assertTrue(seeks.single() in 1_000L..120_000L) }
+    }
+
+    @Test fun miniPlayerNeverOffersAGapAndCanExpandAndClose() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as dev.animeflow.AnimeFlowApplication
+        val container = app.container
+        runBlocking { container.store.awaitReady() }
+        var expanded = false
+        var closed = false
+        val provider = androidx.lifecycle.ViewModelStore()
+        val model = compose.runOnUiThread {
+            androidx.lifecycle.ViewModelProvider(provider, object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                    PlayerViewModel(app, container.sources, container.store, container.metrics) as T
+            })[PlayerViewModel::class.java]
+        }
+        val state = PlaybackState(ended = true, episodes = listOf(Episode(1,"a",""), Episode(3,"c","")))
+        compose.setContent { TestScene {
+            MiniPlayer(Modifier.statusBarsPadding(), model, state, "Offline", 1,
+                { expanded = true }, { closed = true }, { error("Missing episode") })
+        } }
+        compose.onNodeWithContentDescription("Следующая серия").assertDoesNotExist()
+        compose.onNodeWithText("Offline").performClick()
+        compose.onNodeWithContentDescription("Закрыть плеер").performClick()
+        compose.runOnIdle { assertTrue(expanded && closed); provider.clear() }
     }
 }

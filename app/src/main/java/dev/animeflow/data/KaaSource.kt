@@ -10,7 +10,6 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import java.util.concurrent.ConcurrentHashMap
 
 /** KAA adapter only: matching, episode pages and CatStream extraction. */
 class KaaSource(
@@ -19,9 +18,9 @@ class KaaSource(
     override val id = "kaa"
     private val base = "https://kaa.lt"
     private data class CacheEntry<T>(val until: Long, val data: T)
-    private val searchCache = ConcurrentHashMap<Int, CacheEntry<List<ProviderTitle>>>()
-    private val episodesCache = ConcurrentHashMap<String, CacheEntry<List<Episode>>>()
-    private val pageCache = ConcurrentHashMap<String, CacheEntry<JSONObject>>()
+    private val searchCache = BoundedCache<Int, CacheEntry<List<ProviderTitle>>>(64)
+    private val episodesCache = BoundedCache<String, CacheEntry<List<Episode>>>(96)
+    private val pageCache = BoundedCache<String, CacheEntry<JSONObject>>(256)
     private val pageLocks = KeyedMutex<String>()
     private val episodeLocks = KeyedMutex<String>()
     override fun invalidate(animeId: Int) {
@@ -29,7 +28,7 @@ class KaaSource(
     }
     override fun invalidateTitle(title: ProviderTitle) {
         episodesCache.remove(title.slug)
-        pageCache.keys.removeAll { it.startsWith(title.slug + ":") }
+        pageCache.removeIf { it.startsWith(title.slug + ":") }
     }
     override suspend fun episodeForPlayback(show: ProviderTitle, number: Int,
         all: suspend () -> List<Episode>): Episode? {
@@ -68,7 +67,6 @@ class KaaSource(
         anime: Anime, onResults: suspend (List<ProviderTitle>) -> Unit
     ): List<ProviderTitle> = supervisorScope {
         cached(searchCache[anime.id])?.let { onResults(it); return@supervisorScope it }
-        if (searchCache.size > 64) searchCache.clear()
         val terms = searchTerms(anime).take(4)
         val replies = terms.map { term ->
             async {
@@ -85,7 +83,7 @@ class KaaSource(
             }
         }.awaitAll()
         val found = replies.flatten().distinctBy { it.slug }.sortedByDescending { it.score }
-        searchCache[anime.id] = CacheEntry(System.currentTimeMillis() + 4 * 60_000, found)
+        if (found.isNotEmpty()) searchCache[anime.id] = CacheEntry(System.currentTimeMillis() + 4 * 60_000, found)
         found
     }
 
@@ -99,7 +97,8 @@ class KaaSource(
                 val orig = item.optString("title").takeUnless { it == "null" }.orEmpty()
                 val locales = item.optJSONArray("locales") ?: JSONArray()
                 val japanese = (0 until locales.length()).any { locales.optString(it) == "ja-JP" }
-                if (!japanese && item.isNull("watch_uri")) return@mapNotNull null
+                if (!japanese && (locales.length() > 0 || item.isNull("watch_uri"))) return@mapNotNull null
+                if (!compatibleEdition(anime, en, orig, item.optString("type"))) return@mapNotNull null
                 val match = listOf(anime.title, anime.englishTitle, anime.romajiTitle)
                     .filter { it.isNotBlank() }.maxOfOrNull { title ->
                         maxOf(matchScore(en.ifBlank { orig }, title),
@@ -110,48 +109,65 @@ class KaaSource(
             }
     }
 
-    override suspend fun episodes(show: ProviderTitle): List<Episode> {
-        if (episodesCache.size > 96) episodesCache.clear()
-        cached(episodesCache[show.slug])?.let { return it }
-        return episodeLocks.withLock(show.slug) {
-        cached(episodesCache[show.slug])?.let { return@withLock it }
+    override suspend fun episodes(show: ProviderTitle) = episodePages(show, 1) {}.rows
+
+    override suspend fun episodePages(show: ProviderTitle, preferred: Int,
+        publish: (List<Episode>) -> Unit): EpisodeBatch = episodeLocks.withLock(show.slug) {
+        cached(episodesCache[show.slug])?.let { return@withLock EpisodeBatch(it) }
         val slug = safeSegment(show.slug)
-        val first = try { episodePage(slug, 1) }
-        catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { JSONObject() }
-        if ((first.optJSONArray("result")?.length() ?: 0) == 0) {
-            val showInfo = Http.jsonGet("$base/api/show/$slug")
-            if (showInfo.optString("type") == "movie") {
-                val full = Regex("/(ep-[0-9]+-[a-zA-Z0-9]+)\\b").find(showInfo.optString("watch_uri"))?.groupValues?.get(1)
-                if (full != null) return@withLock listOf(Episode(1, full, "Movie")).also {
-                    episodesCache[slug] = CacheEntry(System.currentTimeMillis() + 4 * 60_000, it)
-                }
+        val start = preferred.coerceIn(1, 10000)
+        suspend fun fetch(number: Int): Pair<JSONObject, List<Episode>>? {
+            repeat(2) { attempt ->
+                try {
+                    val json = episodePage(slug, number)
+                    val rows = ArrayList<Episode>()
+                    readEpisodes(json, rows)
+                    if (rows.any { it.number == number }) return json to rows
+                    pageCache.remove("$slug:$number")
+                    if (number == 1 && rows.isNotEmpty()) return json to rows
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { /* Retry only the missing page. */ }
+                if (attempt == 0) kotlinx.coroutines.delay(240)
             }
+            return null
         }
-        val collected = ArrayList<Episode>()
-        readEpisodes(first, collected)
-        val pages = first.optJSONArray("pages") ?: JSONArray()
-        // Parallel page requests with bounded concurrency and graceful partial failures.
-        val pageNumbers = (1 until minOf(pages.length(), 400)).mapNotNull { i ->
-            pages.optJSONObject(i)?.let(::pageStart)?.takeIf { it > 1 }
-        }.distinct()
-        val more = supervisorScope {
-            val permits = Semaphore(4)
-            pageNumbers.map { n ->
-                async {
-                    permits.withPermit {
-                        try { episodePage(slug, n) }
-                        catch (cancel: CancellationException) { throw cancel }
-                        catch (_: Exception) { null }
-                    }
-                }
-            }.awaitAll()
+        val collected = sortedMapOf<Int, Episode>()
+        fun merge(rows: List<Episode>) {
+            rows.forEach { collected[it.number] = it }
         }
-        more.filterNotNull().forEach { readEpisodes(it, collected) }
-        collected.distinctBy { it.number }.sortedBy { it.number }.also {
-            episodesCache[slug] = CacheEntry(System.currentTimeMillis() + 4 * 60_000, it)
+        val initial = fetch(start)
+        if (initial != null) {
+            merge(initial.second)
+            publish(collected.values.toList())
         }
+        val index = if (start != 1 && (initial?.first?.optJSONArray("pages")?.length() ?: 0) == 0) {
+            fetch(1)?.also { merge(it.second) }
+        } else initial
+        if (collected.isEmpty()) {
+            val info = Http.jsonGet("$base/api/show/$slug")
+            if (info.optString("type") == "movie") {
+                val full = Regex("/(ep-[0-9]+-[a-zA-Z0-9]+)\\b").find(info.optString("watch_uri"))?.groupValues?.get(1)
+                if (full != null) collected[1] = Episode(1, full, "Movie")
+            }
+            return@withLock EpisodeBatch(collected.values.toList(), collected.isNotEmpty())
         }
+        val pages = index?.first?.optJSONArray("pages") ?: JSONArray()
+        val numbers = (0 until minOf(pages.length(), 400)).mapNotNull { i ->
+            pages.optJSONObject(i)?.let(::pageStart)?.takeIf { it <= 10000 }
+        }
+        var complete = index != null && numbers.size == pages.length()
+        // Prefetch the boundary after the resume page first. Merge on the caller's dispatcher.
+        val missing = (numbers + 1).distinct().filterNot(collected::containsKey)
+            .sortedBy { kotlin.math.abs(it - start) }
+        for (group in missing.chunked(3)) {
+            val replies = supervisorScope { group.map { n -> async { fetch(n) } }.awaitAll() }
+            replies.forEach { page -> if (page == null) complete = false else merge(page.second) }
+            publish(collected.values.toList())
+        }
+        val rows = distinctThumbnails(collected.values.toList())
+        complete = complete && rows.isNotEmpty() && rows.last().number == rows.size
+        if (complete) episodesCache[slug] = CacheEntry(System.currentTimeMillis() + 240_000L, rows)
+        EpisodeBatch(rows, complete)
     }
 
     /** KAA uses pages[i].eps[0] as the first episode of the page. */
@@ -165,8 +181,7 @@ class KaaSource(
         return pageLocks.withLock(key) {
             cached(pageCache[key])?.let { return@withLock it }
             val response = requestPage("$base/api/show/$slug/episodes?ep=$ep&lang=ja-JP")
-            if (pageCache.size > 256) pageCache.clear()
-            pageCache[key] = CacheEntry(System.currentTimeMillis() + 240_000, response)
+            if ((response.optJSONArray("result")?.length() ?: 0) > 0) pageCache[key] = CacheEntry(System.currentTimeMillis() + 240_000, response)
             response
         }
     }
@@ -175,7 +190,7 @@ class KaaSource(
         val rows = json.optJSONArray("result") ?: return
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
-            val number = row.optInt("episode_number")
+            val number = row.optString("episode_number").toIntOrNull() ?: continue
             val hash = row.optString("slug")
             if (number < 1 || number > 10000 || !hash.matches(Regex("[a-zA-Z0-9_-]+"))) continue
             output += Episode(number, "ep-$number-$hash", row.optString("title").takeUnless { it == "null" }.orEmpty(),

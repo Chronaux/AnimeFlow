@@ -37,8 +37,9 @@ import dev.animeflow.ui.state.*
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel, store: WatchStore,
-    onBack: () -> Unit, onPlay: (Anime, ProviderTitle, Episode) -> Unit) {
-    val state by model.state.collectAsStateWithLifecycle()
+    onBack: () -> Unit, onPlay: (Anime, ProviderTitle, Episode) -> Unit, onRelated: (Anime) -> Unit) {
+    val observed by model.state.collectAsStateWithLifecycle()
+    val state = observed.takeIf { it.anime?.id == anime.id } ?: DetailState(anime = anime)
     val watch by store.snapshot.collectAsStateWithLifecycle()
     val candidates = state.shows
     val loadingShows = state.loadingShows
@@ -51,6 +52,8 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
     val favorite = watch.library[anime.id]?.favorite == true
     val details = state.anime?.takeIf { it.id == anime.id } ?: anime
     val detailsError = state.detailsError
+    var group by rememberSaveable(anime.id) { mutableIntStateOf(-2) }
+    var hideWatched by rememberSaveable(anime.id) { mutableStateOf(false) }
     var episodeQuery by rememberSaveable(anime.id) { mutableStateOf("") }
     var sourceSheet by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -63,8 +66,10 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
         ).trim()
     }
 
-    val resumeEpisode = episodes.firstOrNull { it.number == store.episode(anime.id) && store.position(anime.id, it.number) > 0 }
-        ?: episodes.firstOrNull { it.number > store.episode(anime.id) } ?: episodes.firstOrNull()
+    val last = store.episode(anime.id)
+    val resumeEpisode = remember(episodes, last, watch.progress) {
+        episodes.resumeTarget(last, store.isCompleted(anime.id, last), store.position(anime.id, last))
+    }
     val play: (Episode) -> Unit = { ep -> focus.clearFocus(); selected?.let { onPlay(details, it, ep) } }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
@@ -93,7 +98,7 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
                         colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = PageBg)) {
                         Icon(Icons.Default.PlayArrow, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp))
                         Text(resumeEpisode?.let { if (store.position(anime.id, it.number) > 0) "Продолжить · ${it.number}" else "Смотреть · серия ${it.number}" }
-                            ?: if (loadingShows || loadingEpisodes) "Ищем серии…" else "Нет доступных серий", fontSize = 13.sp)
+                            ?: if (loadingShows || loadingEpisodes) "Ищем серии…" else if (last > 0 && episodes.isNotEmpty()) "Выберите серию ниже" else "Нет доступных серий", fontSize = 13.sp)
                     }
                     FilledTonalIconButton(onClick = { store.cacheAnime(details); store.toggleFavorite(anime.id) },
                         modifier = Modifier.size(48.dp), colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = SurfaceOne)) {
@@ -101,6 +106,9 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
                             if (favorite) "Убрать из избранного" else "В избранное")
                     }
                 }
+                details.ratingsCount?.let { Text("Оценок на AniList · $it", color = Muted, fontSize = 12.sp) }
+                AiringCountdown(details)
+                ShelfControl(details, store, watch)
                 if (description.isNotBlank()) Column(Modifier.padding(top = 14.dp).fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp)).background(SurfaceOne).clickable { descriptionExpanded = !descriptionExpanded }.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -130,19 +138,34 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
                 Icon(Icons.Default.ExpandMore, null, tint = Muted)
             }
         }
+        if (state.related.isNotEmpty()) item {
+            PosterStrip("Сезоны и похожие аниме", state.related, onRelated)
+        }
         if (loadingShows) item {
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).height(2.dp), color = Accent, trackColor = SurfaceTwo)
         }
         if (!loadingShows && candidates.isEmpty()) item {
             RetrySection(sourceError ?: "Сейчас нет подтверждённых видеопотоков для этого аниме.") { model.retry() }
         }
-        if (loadingEpisodes) item { LoadingSection("Получаем серии…") }
+        if (episodeError != null && episodes.isNotEmpty()) item {
+            RetrySection(episodeError) { model.retryEpisodes() }
+        }
+        if (loadingEpisodes && episodes.isEmpty()) item { LoadingSection("Получаем серии…") }
         if (!loadingEpisodes && selected != null && episodes.isEmpty()) item {
             RetrySection(episodeError ?: "Серии не найдены") { model.retry() }
         }
         if (episodes.isNotEmpty()) {
             item { Text("Доступно для просмотра · ${episodes.size}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp)) }
+            item {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = hideWatched, onClick = { hideWatched = !hideWatched },
+                        label = { Text("Скрыть просмотренные") })
+                    FilterChip(selected = watch.profile.blur, onClick = { store.profile { it.copy(blur = !it.blur) } },
+                        label = { Text("Без спойлеров") })
+                }
+            }
             if (episodes.size > 10) item {
                 OutlinedTextField(episodeQuery, onValueChange = { episodeQuery = it },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -151,9 +174,27 @@ internal fun DetailPage(modifier: Modifier, anime: Anime, model: DetailViewModel
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
             }
-            items(episodes.filter { episodeQuery.isBlank() || it.number.toString().contains(episodeQuery.trim()) ||
-                it.title.contains(episodeQuery.trim(), true) }, key = { it.slug }) { ep ->
-                Box(Modifier.padding(horizontal = 12.dp)) { EpisodeRow(ep, false, store.position(anime.id, ep.number), play, preview = images[ep.number], anime = details) }
+            val term = episodeQuery.trim()
+            val automatic = ((last.coerceAtLeast(1) - 1) / 50)
+            val requestedGroup = if (group == -2) automatic else group
+            val chosen = requestedGroup.takeIf { it < 0 || episodes.any { ep -> (ep.number - 1) / 50 == it } }
+                ?: ((episodes.first().number - 1) / 50)
+            val grouped = episodes.size > 80 && term.isEmpty()
+            if (grouped) item {
+                EpisodeGroups(episodes, chosen) { group = it }
+            }
+            items(episodes.filter { ep -> (!hideWatched || watch.progress[anime.id to ep.number]?.completed != true) && when {
+                grouped && chosen >= 0 -> (ep.number - 1) / 50 == chosen
+                term.isEmpty() -> true
+                term.toIntOrNull() != null -> ep.number == term.toIntOrNull()
+                else -> ep.title.contains(term, true)
+            } }, key = { it.number }) { ep ->
+                val done = watch.progress[anime.id to ep.number]?.completed == true
+                Box(Modifier.padding(horizontal = 12.dp)) {
+                    EpisodeRow(ep, false, store.position(anime.id, ep.number), play, completed = done,
+                        preview = images[ep.number], anime = details, blur = watch.profile.blur,
+                        onToggle = { store.setCompleted(anime.id, ep.number, !done) })
+                }
             }
         }
     }

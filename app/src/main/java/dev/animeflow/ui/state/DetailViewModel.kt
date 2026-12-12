@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.*
 
 data class DetailState(val anime: Anime? = null, val shows: List<ProviderTitle> = emptyList(),
     val loadingShows: Boolean = true, val sourceError: String? = null,
+    val related: List<Pair<String, Anime>> = emptyList(),
     val selected: ProviderTitle? = null, val episodes: List<Episode> = emptyList(),
     val loadingEpisodes: Boolean = false, val episodeError: String? = null, val detailsError: Boolean = false)
 
@@ -26,6 +27,7 @@ class DetailViewModel(private val saved: SavedStateHandle, private val repo: Ani
     private var finishDiscovery: (() -> Unit)? = null
 
     fun open(anime: Anime) {
+        val shown = metrics.start("detail_state")
         val changed = activeId != anime.id
         if (!changed && observation?.isActive == true) return
         deactivate()
@@ -35,6 +37,7 @@ class DetailViewModel(private val saved: SavedStateHandle, private val repo: Ani
             saved["animeId"] = anime.id
             mutableState.value = DetailState(anime = store.cachedAnime(anime.id) ?: anime)
         }
+        shown()
         store.cacheAnime(anime)
         finishDiscovery = metrics.start("first_compatible_source")
         manager.open(anime)
@@ -44,7 +47,6 @@ class DetailViewModel(private val saved: SavedStateHandle, private val repo: Ani
                 val selected = discovery.shows.firstOrNull { key(it) == selectedKey } ?: discovery.shows.firstOrNull()
                 if (selected != null) {
                     finishDiscovery?.invoke(); finishDiscovery = null
-                    if (selectedKey.isEmpty()) saved["selectedSource"] = key(selected)
                 }
                 val old = state.value.selected
                 mutableState.update { it.copy(shows = discovery.shows, loadingShows = discovery.loading,
@@ -67,7 +69,7 @@ class DetailViewModel(private val saved: SavedStateHandle, private val repo: Ani
             try {
                 val fresh = repo.byId(anime.id)
                 fresh?.let(store::cacheAnime)
-                mutableState.update { it.copy(anime = fresh ?: it.anime, detailsError = false) }
+                mutableState.update { it.copy(anime = fresh ?: it.anime, related = repo.related(anime.id), detailsError = false) }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { mutableState.update { it.copy(detailsError = true) } }
         }
@@ -82,14 +84,24 @@ class DetailViewModel(private val saved: SavedStateHandle, private val repo: Ani
         episodesFor = key(show)
         mutableState.update { it.copy(loadingEpisodes = true, episodeError = null, episodes = emptyList()) }
         episodesJob = viewModelScope.launch {
-            try { val episodes = source.episodes(show)
-                mutableState.update { it.copy(episodes = episodes, loadingEpisodes = false) }
+            val anime = state.value.anime ?: return@launch
+            val finish = metrics.start("episodes_visible")
+            fun update(rows: List<Episode>, done: Boolean, complete: Boolean) {
+                if (!isActive || activeId != anime.id || episodesFor != key(show)) return
+                if (rows.isNotEmpty()) finish()
+                mutableState.update { it.copy(episodes = rows, loadingEpisodes = !done,
+                    episodeError = if (complete) null else "Не все серии удалось загрузить") }
+            }
+            try {
+                val result = source.episodePages(show, store.episode(anime.id), anime.status) { update(it, false, true) }
+                update(result.rows, true, result.complete)
             } catch (cancel: CancellationException) { throw cancel }
             catch (e: Exception) {
-                mutableState.update { it.copy(loadingEpisodes = false, episodeError = "Ошибка загрузки серий: ${e.message}") }
+                mutableState.update { it.copy(loadingEpisodes = false, episodeError = "Ошибка загрузки серий") }
             }
         }
     }
+    fun retryEpisodes() { state.value.selected?.let(::loadEpisodes) }
     fun retry() {
         val anime = state.value.anime ?: return
         episodesJob?.cancel()

@@ -78,13 +78,19 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
     val error = state.error
     val loadingMore = state.loadingMore
     val moreError = state.moreError
-    var feed by rememberSaveable { mutableStateOf(!searchMode) }
     val gridState = rememberLazyGridState()
     val snapshot by store.snapshot.collectAsStateWithLifecycle()
+    val feed = !searchMode && !snapshot.profile.grid
     val focus = LocalFocusManager.current
     val requester = remember { FocusRequester() }
     var filterSheet by remember { mutableStateOf(false) }
-    val open: (Anime) -> Unit = { focus.clearFocus(); onOpen(it) }
+    val open: (Anime) -> Unit = { if (searchMode) store.search(query); focus.clearFocus(); onOpen(it) }
+    val picks = remember(searchMode, anime, snapshot.anime, snapshot.library, snapshot.profile) {
+        if (searchMode) emptyList() else personalPicks(snapshot, anime)
+    }
+    val aired = remember(searchMode, snapshot.anime, snapshot.library, snapshot.profile) {
+        if (searchMode) emptyList() else newEpisodes(snapshot)
+    }
     // Saveable scroll remains stable when returning from a detail/player screen.
     var lastFilters by rememberSaveable { mutableStateOf(listOf(query, sort, genreFilter, yearFilter, statusFilter)) }
     LaunchedEffect(filters) {
@@ -106,7 +112,7 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
         }
     }
     Column(modifier.fillMaxSize()) {
-        if (!searchMode) Brand(onCheckUpdates, feed) { feed = !feed }
+        if (!searchMode) Brand(onCheckUpdates, feed) { store.profile { it.copy(grid = feed) } }
         else Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
             OutlinedTextField(query, onValueChange = { value -> model.filters { it.copy(query = value) } }, singleLine = true,
@@ -114,7 +120,7 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
                 placeholder = { Text("Поиск аниме", fontSize = 14.sp) },
                 trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { model.filters { it.copy(query = "") } }) { Icon(Icons.Default.Close, "Очистить поиск") } },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                keyboardActions = KeyboardActions(onSearch = { store.search(query); focus.clearFocus() }),
                 shape = RoundedCornerShape(28.dp), colors = OutlinedTextFieldDefaults.colors(
                     unfocusedContainerColor = SurfaceOne, focusedContainerColor = SurfaceOne,
                     unfocusedBorderColor = Color.Transparent, focusedBorderColor = SurfaceTwo))
@@ -122,8 +128,8 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
         if (!searchMode) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Тренды", "Популярное").forEach { option ->
-                    FilterChip(selected = sort == option, onClick = { model.filters { it.copy(sort = option) } },
+                listOf("Тренды", "Популярное", "В этом сезоне", "Недавно завершились").forEach { option ->
+                    FilterChip(selected = sort == option, onClick = { model.filters { it.copy(sort = option, statusLabel = "Любой статус", yearLabel = "Все годы") } },
                         label = { Text(option, fontSize = 13.sp) }, shape = RoundedCornerShape(10.dp), border = null,
                         colors = FilterChipDefaults.filterChipColors(containerColor = SurfaceOne, labelColor = Color.White,
                             selectedContainerColor = Color.White, selectedLabelColor = PageBg))
@@ -161,6 +167,17 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
                         Text("Что хотите посмотреть?", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                         Text("Введите название или попробуйте один из вариантов.",
                             color = Muted, fontSize = 13.sp)
+                        if (snapshot.profile.searches.isNotEmpty()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Недавние запросы", Modifier.weight(1f))
+                                TextButton(onClick = { store.profile { it.copy(searches = emptyList()) } }) { Text("Очистить") }
+                            }
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                snapshot.profile.searches.forEach { q ->
+                                    AssistChip(onClick = { model.filters { it.copy(query = q) } }, label = { Text(q, maxLines = 1) })
+                                }
+                            }
+                        }
                         Text("Быстрый поиск", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                         listOf("Frieren", "Jujutsu Kaisen", "Naruto", "Hunter x Hunter").chunked(2).forEach { examples ->
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -175,8 +192,15 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
                 }
                 if (!pending && error == null && anime.isEmpty() && query.isNotBlank())
                     item(span = { GridItemSpan(maxLineSpan) }) { ErrorSection("Ничего не найдено") }
-                if (!searchMode) item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
-                    ContinueWatchingStrip(store, open)
+                if (!searchMode) snapshot.profile.sections.filterNot { it in snapshot.profile.hidden }.forEach { section ->
+                    if ((section == HomeSection.NEW && aired.isEmpty()) || (section == HomeSection.PICKS && picks.isEmpty())) return@forEach
+                    item(key = section.name, span = { GridItemSpan(maxLineSpan) }) {
+                        when (section) {
+                            HomeSection.CONTINUE -> ContinueWatchingStrip(store, open)
+                            HomeSection.NEW -> PosterStrip(section.label, aired, open)
+                            HomeSection.PICKS -> PosterStrip(section.label, picks, open)
+                        }
+                    }
                 }
                 gridItems(anime, key = { it.id }) { entry ->
                     if (feed) AnimeFeedCard(entry, onClick = { open(entry) },
@@ -214,14 +238,14 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
             Text("Год", fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 (listOf("Все годы") + (2027 downTo 2000).map(Int::toString)).forEach { option ->
-                    FilterChip(selected = yearFilter == option, onClick = { model.filters { it.copy(yearLabel = option) } },
+                    FilterChip(selected = yearFilter == option, onClick = { model.filters { it.copy(yearLabel = option, sort = if (sort == "В этом сезоне") "Тренды" else sort) } },
                         label = { Text(option) })
                 }
             }
             Text("Статус", fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Любой статус", "Выходит", "Завершено", "Ожидается").forEach { option ->
-                    FilterChip(selected = statusFilter == option, onClick = { model.filters { it.copy(statusLabel = option) } },
+                    FilterChip(selected = statusFilter == option, onClick = { model.filters { it.copy(statusLabel = option, sort = if (sort in listOf("Недавно завершились", "В этом сезоне")) "Тренды" else sort) } },
                         label = { Text(option) })
                 }
             }
@@ -237,7 +261,7 @@ internal fun AnimeFeedCard(anime: Anime, onClick: () -> Unit, modifier: Modifier
     Row(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceOne)
         .clickable(onClickLabel = "Открыть ${anime.title}", onClick = onClick).padding(10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        AnimePoster(anime, Modifier.width(108.dp))
+        AnimePoster(anime, Modifier.width(108.dp).catalogPoster(anime.id))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val facts = listOfNotNull(anime.year?.toString(), anime.rating?.let { "★ ${"%.1f".format(it / 10.0)}" })
             if (facts.isNotEmpty()) Text(facts.joinToString("   "), color = Accent, fontSize = 12.sp)
@@ -261,7 +285,9 @@ internal fun AnimeFeedCard(anime: Anime, onClick: () -> Unit, modifier: Modifier
 internal fun ContinueWatchingStrip(store: WatchStore, onOpen: (Anime) -> Unit) {
     val snapshot by store.snapshot.collectAsStateWithLifecycle()
     val recent = remember(snapshot) { store.recentIds().mapNotNull(store::cachedAnime)
-        .filter { store.episode(it.id) > 0 }.take(6) }
+        .filter { store.episode(it.id) > 0 && snapshot.shelf(it.id) == Shelf.WATCHING &&
+            (!store.isCompleted(it.id, store.episode(it.id)) || store.position(it.id, store.episode(it.id)) > 0 ||
+                store.episode(it.id) < (it.airingEpisode?.minus(1) ?: it.episodes ?: Int.MAX_VALUE)) }.take(6) }
     if (recent.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Text("Продолжить просмотр", fontWeight = FontWeight.SemiBold, fontSize = 17.sp,
@@ -276,7 +302,7 @@ internal fun ContinueWatchingStrip(store: WatchStore, onOpen: (Anime) -> Unit) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(anime.title, fontWeight = FontWeight.Medium, fontSize = 13.sp,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text("Серия ${episode} · ${playbackPositionLabel(store.position(anime.id, episode))}",
+                    Text(resumeLabel(anime, episode, store.position(anime.id, episode), store.isCompleted(anime.id, episode)),
                         color = Muted, fontSize = 11.sp, maxLines = 1)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.PlayArrow, null, tint = Accent, modifier = Modifier.size(20.dp))
@@ -293,7 +319,7 @@ internal fun ContinueWatchingStrip(store: WatchStore, onOpen: (Anime) -> Unit) {
                         fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 4.dp))
                     val ep = store.episode(anime.id)
                     val position = store.position(anime.id, ep)
-                    Text("Серия $ep · ${playbackPositionLabel(position)}", color = Muted, fontSize = 11.sp)
+                    Text(resumeLabel(anime, ep, position, store.isCompleted(anime.id, ep)), color = Muted, fontSize = 11.sp)
                     anime.durationMinutes?.takeIf { it > 0 }?.let { duration ->
                         LinearProgressIndicator(progress = { (position / (duration * 60000f)).coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth().padding(top = 5.dp).height(3.dp),
@@ -315,7 +341,7 @@ internal fun AnimeCompactCard(anime: Anime, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClickLabel = "Открыть ${anime.title}", onClick = onClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp))
             .background(SurfaceOne)) {
-            AnimePoster(anime, Modifier.fillMaxSize())
+            AnimePoster(anime, Modifier.fillMaxSize().catalogPoster(anime.id))
             if (anime.episodes != null) Text("${anime.episodes} сер.", color = Color.White, fontSize = 10.sp,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
                     .background(Color.Black.copy(alpha = .8f), RoundedCornerShape(4.dp))

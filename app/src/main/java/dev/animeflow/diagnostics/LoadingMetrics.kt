@@ -11,6 +11,7 @@ class LoadingMetrics(
         if (BuildConfig.DEBUG) Log.d("AnimeFlowTiming", "$stage=${elapsed}ms")
     }
 ) {
+    fun sample(stage: String, elapsed: Long) = record(stage, elapsed)
     fun start(stage: String): () -> Unit {
         val started = now()
         var reported = false

@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 
 internal class SourceMetadataStore(private val persistentDir: File?, private val providerIds: Set<String>,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO) {
+    private val invalid = BoundedCache<String, Boolean>(512)
     // Persistent metadata only. Never write expiring HLS URLs, cookies or tokens to disk.
     private fun fileFor(prefix: String, key: String): File? {
         val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
@@ -19,6 +20,7 @@ internal class SourceMetadataStore(private val persistentDir: File?, private val
 
     suspend fun storedShows(anime: Anime): List<ProviderTitle> = withContext(ioDispatcher) {
         runCatching {
+            if (invalid["match:${anime.id}"] == true) return@withContext emptyList()
             val file = fileFor("matches", anime.id.toString()) ?: return@withContext emptyList()
             if (!file.exists()) return@withContext emptyList()
             val json = JSONObject(file.readText())
@@ -56,19 +58,21 @@ internal class SourceMetadataStore(private val persistentDir: File?, private val
             val temp = File(file.path + ".tmp")
             temp.writeText(json.toString())
             if (!temp.renameTo(file)) { file.writeText(json.toString()); temp.delete() }
+            invalid.remove("match:${anime.id}")
+            trim(file)
         }
     }
 
-    suspend fun storedEpisodes(show: ProviderTitle): List<Episode> = withContext(ioDispatcher) {
+    suspend fun storedEpisodes(show: ProviderTitle, status: String, onStale: (List<Episode>) -> Unit): List<Episode> = withContext(ioDispatcher) {
         runCatching {
+            if (invalid["${show.provider}:${show.slug}"] == true) return@withContext emptyList()
             val file = fileFor("episodes", "${show.provider}:${show.slug}")
                 ?: return@withContext emptyList()
             if (!file.exists()) return@withContext emptyList()
             val json = JSONObject(file.readText())
             val now = System.currentTimeMillis()
-            val yearNow = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
-            val ttl = if (show.year != null && show.year < yearNow) 24 * 60 * 60_000L else 4 * 60 * 60_000L
-            if (now - json.optLong("savedAt") > ttl) return@withContext emptyList()
+            val age = now - json.optLong("savedAt")
+            if (age !in 0..7 * 86_400_000L || !json.optBoolean("complete")) return@withContext emptyList()
             val rows = json.optJSONArray("episodes") ?: JSONArray()
             (0 until minOf(rows.length(), 10_000)).mapNotNull { i ->
                 val ep = rows.optJSONObject(i) ?: return@mapNotNull null
@@ -79,6 +83,11 @@ internal class SourceMetadataStore(private val persistentDir: File?, private val
                     ep.optInt("minutes").takeIf { it > 0 },
                     ep.optString("thumbnail").takeIf { it.startsWith("https://") }.orEmpty(),
                     ep.optInt("seconds").takeIf { it > 0 })
+            }.let { saved ->
+                if (age <= episodeTtl(status)) saved else {
+                    if (saved.isNotEmpty()) onStale(saved)
+                    emptyList()
+                }
             }
         }.getOrDefault(emptyList())
     }
@@ -91,17 +100,23 @@ internal class SourceMetadataStore(private val persistentDir: File?, private val
             val rows = JSONArray()
             episodes.forEach { ep -> rows.put(JSONObject().put("number", ep.number)
                 .put("slug", ep.slug).put("title", ep.title).put("minutes", ep.durationMinutes)
-                .put("thumbnail", ep.thumbnail).put("seconds", ep.durationSeconds)) }
-            val json = JSONObject().put("savedAt", System.currentTimeMillis()).put("episodes", rows)
+                .put("thumbnail", ep.thumbnail.takeIf { '?' !in it && '#' !in it }).put("seconds", ep.durationSeconds)) }
+            val json = JSONObject().put("savedAt", System.currentTimeMillis()).put("complete", true).put("episodes", rows)
             val tmp = File(file.path + ".tmp")
             tmp.writeText(json.toString())
             if (!tmp.renameTo(file)) { file.writeText(json.toString()); tmp.delete() }
+            invalid.remove("${show.provider}:${show.slug}")
+            trim(file)
         }
     }
 
+    private fun trim(file: File) {
+        file.parentFile?.listFiles { entry -> entry.extension == "json" && entry.name != "health-v1.json" }
+            ?.sortedByDescending { it.lastModified() }?.drop(192)?.forEach { it.delete() }
+    }
 
     fun invalidate(animeId: Int, shows: List<ProviderTitle>) {
-        fileFor("matches", animeId.toString())?.delete()
-        shows.forEach { fileFor("episodes", "${it.provider}:${it.slug}")?.delete() }
+        invalid["match:$animeId"] = true
+        shows.forEach { invalid["${it.provider}:${it.slug}"] = true }
     }
 }

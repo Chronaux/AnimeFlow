@@ -13,7 +13,7 @@ data class PlaybackState(
     val error: String? = null, val revision: Int = 0,
     val episodes: List<Episode> = emptyList(), val loadingEpisodes: Boolean = false, val episodeError: String? = null,
     val ended: Boolean = false, val autoNext: Boolean = true, val nextCountdown: Int? = null,
-    val pendingEpisode: Episode? = null
+    val scanningAll: Boolean = false, val pendingEpisode: Episode? = null
 )
 
 /** Session policy has no Compose, Context or ExoPlayer dependency. Calls are serialized on main. */
@@ -26,6 +26,11 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     private var episodeJob: Job? = null
     private var recovery: Job? = null
     private var preload: Job? = null
+    private var fullScan: Job? = null
+    private var prepared: Episode? = null
+    private var prepareAgainAt = 0L
+    private var connectedAt = 0L
+    private var frameReported = false
     private var countdown: Job? = null
     private var subtitleGrace: Job? = null
     private var qualityGrace: Job? = null
@@ -35,14 +40,20 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     private val refreshed = HashSet<StreamKey>()
     private var recoveries = 0
     private var requireEnglish = false
+    private var lastNetworkFailure = false
+    private var reconnectPending = false
     private var nextCancelled = false
     private var foreground = true
 
-    fun open(request: PlaybackRequest, force: Boolean = false) {
+    fun open(request: PlaybackRequest, force: Boolean = false, keepEnglish: Boolean = false) {
         if (!force && state.value.request == request && state.value.phase != PlaybackPhase.IDLE) return
         stopJobs(); generation++
-        failed.clear(); retried.clear(); refreshed.clear(); recoveries = 0; requireEnglish = false; nextCancelled = false
+        lastNetworkFailure = false
+        reconnectPending = false
+        prepared = null
+        failed.clear(); retried.clear(); refreshed.clear(); recoveries = 0; requireEnglish = keepEnglish; nextCancelled = false
         mutableState.value = PlaybackState(request = request, phase = PlaybackPhase.RESOLVING,
+            revision = if (force) state.value.revision else 0,
             autoNext = state.value.autoNext, loadingEpisodes = true)
         sources.registerTitle(request.anime.id, request.show)
         loadEpisodes()
@@ -76,11 +87,16 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
         sources.verifyStreams(candidates) { verified ->
             if (epoch == generation && state.value.phase != PlaybackPhase.IDLE) {
                 val current = state.value.stream
-                val servers = StreamRanking.rank(state.value.servers + verified)
+                val servers = StreamRanking.rank(state.value.servers + verified, sources::score)
                 val enriched = current?.let { old -> servers.firstOrNull { it.key == old.key } ?: old }
                 mutableState.update { it.copy(servers = servers, stream = enriched) }
                 if (current == null && state.value.phase in listOf(PlaybackPhase.RESOLVING, PlaybackPhase.RECOVERING)) {
                     chooseAutomatic(epoch)
+                }
+                if (!state.value.scanningAll && state.value.stream != null &&
+                    servers.count { allowed(it) && StreamRanking.hasEnglish(it) && VideoQuality.tier(it.maxVideoHeight) == 2 } >= 3) {
+                    discovery?.cancel()
+                    discovering = false
                 }
             }
         }
@@ -110,8 +126,14 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     private fun canChoose(epoch: Long) = generation == epoch && state.value.stream == null &&
         state.value.phase in listOf(PlaybackPhase.RESOLVING, PlaybackPhase.RECOVERING)
 
-    private fun allowed(stream: StreamInfo) = stream.key !in failed && (!requireEnglish || StreamRanking.hasEnglish(stream))
+    private fun allowed(stream: StreamInfo) = stream.validUntil(System.currentTimeMillis()) > System.currentTimeMillis() &&
+        stream.key !in failed && (!requireEnglish || StreamRanking.hasEnglish(stream))
     private fun connect(stream: StreamInfo) {
+        lastNetworkFailure = false
+        connectedAt = System.nanoTime()
+        frameReported = false
+        preload?.cancel()
+        prepared = null
         subtitleGrace?.cancel(); qualityGrace?.cancel()
         mutableState.update { it.copy(stream = stream, phase = PlaybackPhase.CONNECTING,
             error = null, ended = false, revision = it.revision + 1) }
@@ -125,21 +147,71 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     fun ready() {
         if (state.value.phase != PlaybackPhase.CONNECTING) return
         mutableState.update { it.copy(phase = PlaybackPhase.PLAYING) }
+    }
+    fun firstFrame() {
+        val stream = state.value.stream ?: return
+        if (!frameReported) {
+            frameReported = true
+            sources.report(stream, (System.nanoTime() - connectedAt) / 1_000_000)
+        }
+    }
+
+    /** Called by the engine also in mini mode. Re-evaluate on every tick, including late pages. */
+    fun progress(position: Long, duration: Long, buffered: Long, speed: Float, playing: Boolean,
+        unmetered: Boolean, now: Long = System.nanoTime() / 1_000_000L) {
         val request = state.value.request ?: return
-        val epoch = generation
+        val next = state.value.episodes.consecutive(request.episode.number)
+        if (!foreground || !playing || !unmetered || next == null ||
+            !shouldPrepare(position, duration, buffered, speed)) {
+            if (preload?.isActive == true) { preload?.cancel(); prepared = null }
+            return
+        }
+        if (next == prepared && (preload?.isActive == true || now < prepareAgainAt)) return
         preload?.cancel()
+        prepared = next
+        prepareAgainAt = now + 15_000L
         preload = scope.launch {
-            delay(2500)
-            val next = state.value.episodes.firstOrNull { it.number > request.episode.number } ?: return@launch
-            try { if (epoch == generation) sources.preload(request.show, next) }
+            try {
+                val current = state.value.stream
+                withTimeoutOrNull(18_000) { sources.prepareNext(request.show, next, current) }
+                ensureActive()
+                prepareAgainAt = now + sources.preparedFor(request.show, next, current)
+            }
             catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { }
+            catch (_: Exception) { /* Playback can still resolve this episode on demand. */ }
+        }
+    }
+
+    fun scanAll() {
+        val request = state.value.request ?: return
+        if (fullScan?.isActive == true) return
+        val epoch = generation
+        discovery?.cancel()
+        discovering = true
+        mutableState.update { it.copy(scanningAll = true) }
+        fullScan = scope.launch {
+            try {
+                sources.alternatives(request.anime, request.episode.number, null) { accept(it, epoch) }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { /* Keep the working choices. */ }
+            finally {
+                if (epoch == generation) {
+                    discovering = false
+                    mutableState.update { it.copy(scanningAll = false) }
+                    if (canChoose(epoch)) {
+                        val candidate = state.value.servers.firstOrNull(::allowed)
+                        if (candidate == null) terminal("Подходящие видеосерверы недоступны") else connect(candidate)
+                    }
+                }
+            }
         }
     }
     fun failure(stream: StreamInfo, kind: PlaybackFailureKind) {
         val request = state.value.request ?: return
         if (state.value.stream?.key != stream.key || state.value.phase !in listOf(PlaybackPhase.CONNECTING, PlaybackPhase.PLAYING)) return
         preload?.cancel(); countdown?.cancel()
+        lastNetworkFailure = kind == PlaybackFailureKind.NETWORK
+        sources.report(stream)
         requireEnglish = requireEnglish || StreamRanking.hasEnglish(stream)
         if (++recoveries > 3) { terminal("Не удалось восстановить просмотр. Выберите другой сервер или повторите загрузку"); return }
         mutableState.update { it.copy(phase = PlaybackPhase.RECOVERING) }
@@ -184,6 +256,13 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
         subtitleGrace?.cancel(); qualityGrace?.cancel()
         mutableState.update { it.copy(stream = null, phase = PlaybackPhase.FAILED, error = message) }
     }
+    fun networkRestored() {
+        if (!foreground) { reconnectPending = true; return }
+        val value = state.value
+        if (!lastNetworkFailure || value.phase != PlaybackPhase.FAILED || value.request == null) return
+        val english = requireEnglish
+        open(value.request, force = true, keepEnglish = english)
+    }
     fun retry() {
         val request = state.value.request ?: return
         sources.invalidate(request.anime.id)
@@ -196,8 +275,17 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
         mutableState.update { it.copy(loadingEpisodes = true, episodeError = null) }
         episodeJob = scope.launch {
             try {
-                val rows = sources.episodes(request.show)
-                if (epoch == generation) mutableState.update { it.copy(episodes = rows, loadingEpisodes = false) }
+                fun display(rows: List<Episode>, done: Boolean, complete: Boolean) {
+                    if (epoch != generation || !isActive) return
+                    mutableState.update { it.copy(episodes = rows, loadingEpisodes = !done,
+                        episodeError = if (complete) null else "Не все серии удалось загрузить") }
+                    if (state.value.ended && countdown?.isActive != true && state.value.pendingEpisode == null)
+                        startCountdown()
+                }
+                val result = sources.episodePages(request.show, request.episode.number, request.anime.status) {
+                    display(it, false, true)
+                }
+                display(result.rows, true, result.complete)
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { if (epoch == generation) mutableState.update {
                 it.copy(loadingEpisodes = false, episodeError = "Не удалось загрузить список серий") } }
@@ -220,7 +308,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     private fun startCountdown() {
         if (!foreground || !state.value.autoNext || nextCancelled) return
         val episode = state.value.request?.episode ?: return
-        val next = state.value.episodes.firstOrNull { it.number > episode.number } ?: return
+        val next = state.value.episodes.consecutive(episode.number) ?: return
         countdown?.cancel()
         countdown = scope.launch {
             mutableState.update { it.copy(nextCountdown = 5) }
@@ -230,13 +318,19 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     }
     fun onStop() {
         foreground = false
+        prepared = null
         countdown?.cancel(); preload?.cancel()
         mutableState.update { it.copy(nextCountdown = null, pendingEpisode = null) }
     }
-    fun onStart() { foreground = true; if (state.value.ended) startCountdown() }
+    fun onStart() {
+        foreground = true
+        if (reconnectPending) { reconnectPending = false; networkRestored() }
+        if (state.value.ended) startCountdown()
+    }
     fun cancelNext() { nextCancelled = true; countdown?.cancel(); mutableState.update { it.copy(nextCountdown = null) } }
     fun consumeNext(): Episode? = state.value.pendingEpisode.also { mutableState.update { row -> row.copy(pendingEpisode = null) } }
     private fun stopJobs() {
+        fullScan?.cancel()
         subtitleGrace?.cancel(); qualityGrace?.cancel(); discovery?.cancel(); episodeJob?.cancel(); recovery?.cancel(); preload?.cancel(); countdown?.cancel()
         discovering = false
     }

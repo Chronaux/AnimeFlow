@@ -19,7 +19,10 @@ class PlaybackControllerTest {
         var waitForBackup = 0L; var primaryWait = 0L
         var refreshes = 0; var refreshed: List<StreamInfo> = emptyList()
         val rejected = mutableListOf<StreamInfo>()
-        override suspend fun episodes(show: ProviderTitle) = listOf(Episode(1, "ep1", "One"), Episode(2, "ep2", "Two"))
+        var rows = listOf(Episode(1, "ep1", "One"), Episode(2, "ep2", "Two"))
+        var episodeDelay = 0L
+        var prepared = 0
+        override suspend fun episodes(show: ProviderTitle): List<Episode> { delay(episodeDelay); return rows }
         override suspend fun streams(show: ProviderTitle, episode: Episode, onCandidates: suspend (List<StreamInfo>) -> Unit): List<StreamInfo> {
             delay(primaryWait)
             onCandidates(primary); return primary
@@ -29,7 +32,7 @@ class PlaybackControllerTest {
         }
         override suspend fun verifyStreams(streams: List<StreamInfo>, onVerified: (StreamInfo) -> Unit) = streams.onEach(onVerified)
         override suspend fun refresh(anime: Anime, stream: StreamInfo): List<StreamInfo> { refreshes++; return refreshed }
-        override suspend fun preload(show: ProviderTitle, episode: Episode) {}
+        override suspend fun preload(show: ProviderTitle, episode: Episode) { prepared++ }
         override fun reject(stream: StreamInfo) { rejected += stream }
         override fun invalidate(animeId: Int) {}
     }
@@ -230,6 +233,59 @@ class PlaybackControllerTest {
         controller.ended(); runCurrent()
         advanceTimeBy(5001); runCurrent()
         assertEquals(2, controller.consumeNext()?.number)
+        controller.close()
+    }
+
+    @Test fun preloadFollowsRealTimeBufferMeteringAndLatePages() = runTest {
+        val sources = Sources(listOf(stream("a"))).apply { episodeDelay = 5000 }
+        val controller = PlaybackController(this, sources)
+        controller.open(PlaybackRequest(anime, title, episode))
+        runCurrent()
+        controller.ready()
+        fun tick(speed: Float = 2f, wifi: Boolean = true, buffered: Long = 80_000L) {
+            controller.progress(20_000, 95_000, buffered, speed, true, wifi, 3000)
+            runCurrent()
+        }
+        tick()
+        advanceTimeBy(5001)
+        tick(speed = 1f); tick(wifi = false); tick(buffered = 21_000)
+        assertEquals(0, sources.prepared)
+        tick(); tick()
+        assertEquals(1, sources.prepared)
+        controller.close()
+    }
+    @Test fun latePagesStartCountdownOnlyForImmediateSuccessor() = runTest {
+        val sources = Sources(listOf(stream("a"))).apply { episodeDelay = 2000 }
+        val controller = PlaybackController(this, sources)
+        controller.open(PlaybackRequest(anime, title, episode))
+        runCurrent(); controller.ready(); controller.ended()
+        advanceUntilIdle()
+        assertEquals(2, controller.consumeNext()?.number)
+        sources.rows = listOf(episode, Episode(3, "ep3", "Three"))
+        controller.open(PlaybackRequest(anime, title, episode), true)
+        runCurrent(); controller.ready(); controller.ended()
+        advanceUntilIdle()
+        assertNull(controller.consumeNext())
+        controller.close()
+    }
+
+    @Test fun reconnectOnlyAfterTerminalNetworkFailureAndKeepEnglish() = runTest {
+        val a = stream("primary")
+        val sources = Sources(listOf(a))
+        val controller = PlaybackController(this, sources)
+        controller.open(PlaybackRequest(anime, title, episode))
+        advanceUntilIdle()
+        controller.ready()
+        val revision = controller.state.value.revision
+        controller.networkRestored()
+        assertEquals(revision, controller.state.value.revision)
+        repeat(2) { controller.failure(a, PlaybackFailureKind.NETWORK); advanceUntilIdle() }
+        assertEquals(PlaybackPhase.FAILED, controller.state.value.phase)
+        sources.primary = listOf(stream("other", false), stream("english"))
+        controller.networkRestored()
+        advanceUntilIdle()
+        assertEquals("english", controller.state.value.stream?.server)
+        assertTrue(controller.state.value.revision > revision)
         controller.close()
     }
 }

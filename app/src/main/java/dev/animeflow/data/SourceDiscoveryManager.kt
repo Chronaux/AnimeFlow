@@ -87,6 +87,9 @@ class SourceDiscoveryManager(
                     entry.state.update { it.copy(loading = false) }
                 }
             }
+            if (entries.size > 64) entries.entries.removeAll { (id, entry) ->
+                id !in wanted && !entry.foreground && entry.job == null
+            }
             relevant.forEach { anime ->
                 val entry = entries.computeIfAbsent(anime.id) { Entry() }
                 schedule(anime, entry, foreground = false)
@@ -115,6 +118,18 @@ class SourceDiscoveryManager(
                 entry.job = null
             }
             schedule(anime, entry, foreground = true)
+        }
+    }
+
+    fun stopScan() {
+        synchronized(lock) {
+            foregroundId?.let { id -> entries[id]?.let { entry ->
+                entry.foreground = false
+                entry.job?.cancel()
+                entry.job = null
+                entry.state.update { it.copy(loading = false) }
+            } }
+            foregroundId = null
         }
     }
 
@@ -176,8 +191,7 @@ class SourceDiscoveryManager(
             entry.state.update { old ->
                 val combined = (old.shows.filterNot {
                     it.provider == show.provider && it.slug == show.slug
-                } + show).sortedWith(compareByDescending<ProviderTitle> { it.hasEnglishSubs }
-                    .thenBy { it.latencyMs ?: Long.MAX_VALUE })
+                } + show).sortedWith(titleOrder)
                 old.copy(shows = combined, error = null)
             }
         }

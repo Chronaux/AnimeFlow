@@ -28,7 +28,15 @@ internal fun FavoritesPage(modifier: Modifier, model: LibraryViewModel,
     manager: SourceDiscoveryManager, onOpen: (Anime) -> Unit, onBrowse: () -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
     val tab = state.tab
-    val anime = state.anime
+    val snapshot by model.store.snapshot.collectAsStateWithLifecycle()
+    var sort by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    val anime = remember(state.anime, sort, snapshot.profile.ratings) {
+        when (sort) {
+            1 -> state.anime.sortedBy { it.title.lowercase() }
+            2 -> state.anime.sortedByDescending { snapshot.profile.ratings[it.id] ?: 0 }
+            else -> state.anime
+        }
+    }
     val pending = state.pending
     val error = state.error
     var removeHistoryId by remember { mutableStateOf<Int?>(null) }
@@ -38,11 +46,11 @@ internal fun FavoritesPage(modifier: Modifier, model: LibraryViewModel,
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text("Библиотека", fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            if (anime.isNotEmpty()) Text("${anime.size} аниме", color = Muted, fontSize = 13.sp)
+            LibraryTools(model, snapshot, sort) { sort = it }
         }
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Избранное", "История").forEach { option ->
+            (listOf("Избранное", "История") + Shelf.entries.map { it.label }).forEach { option ->
                 FilterChip(selected = tab == option, onClick = { model.select(option) },
                     label = { Text(option) }, shape = RoundedCornerShape(10.dp), border = null,
                     colors = FilterChipDefaults.filterChipColors(containerColor = SurfaceOne,
@@ -61,11 +69,11 @@ internal fun FavoritesPage(modifier: Modifier, model: LibraryViewModel,
             } }
             if (!pending && error == null && anime.isEmpty())
                 item(span = { GridItemSpan(maxLineSpan) }) { EmptyLibraryState(tab, onBrowse) }
-            if (tab == "Избранное") {
+            if (tab != "История") {
                 gridItems(anime, key = { it.id }) { entry ->
                     Box {
                         AnimeCompactCard(entry) { onOpen(entry) }
-                        IconButton(onClick = { model.removeFavorite(entry.id) },
+                        if (tab == "Избранное") IconButton(onClick = { model.removeFavorite(entry.id) },
                             modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)
                                 .background(Color.Black.copy(alpha = .70f), RoundedCornerShape(12.dp))) {
                             Icon(Icons.Default.Bookmark, "Удалить из избранного",
@@ -106,7 +114,7 @@ private fun EmptyLibraryState(tab: String, onBrowse: () -> Unit) {
         Text(if (tab == "История") "История пока пуста" else "Пока ничего не сохранено",
             fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         Text(if (tab == "История") "Начните просмотр аниме — здесь появится история."
-            else "Добавляйте интересные тайтлы в избранное, чтобы быстро находить их здесь.",
+            else "Откройте карточку аниме и добавьте его в нужный раздел библиотеки.",
             color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
         Button(onClick = onBrowse, colors = ButtonDefaults.buttonColors(containerColor = Accent),
             shape = RoundedCornerShape(14.dp)) { Text("Перейти в каталог") }

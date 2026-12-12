@@ -9,17 +9,20 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
 
 private val ANILIST_CARD_FIELDS = """
     id idMal title { english romaji } coverImage { extraLarge large } bannerImage
-    seasonYear averageScore episodes genres
+    seasonYear averageScore episodes genres status format duration nextAiringEpisode { episode airingAt }
 """.trimIndent()
 
 private val ANILIST_MEDIA_FIELDS = """
     id idMal title { english romaji } description(asHtml: false)
     coverImage { extraLarge large } bannerImage
     seasonYear averageScore episodes genres status format duration studios(isMain: true) { nodes { name } }
+    nextAiringEpisode { episode airingAt }
+    stats { scoreDistribution { amount } }
+    relations { edges { relationType node { type isAdult $ANILIST_CARD_FIELDS } } }
+    recommendations(perPage: 8, sort: RATING_DESC) { nodes { mediaRecommendation { type isAdult $ANILIST_CARD_FIELDS } } }
 """.trimIndent()
 
 /**
@@ -43,18 +46,23 @@ internal fun buildAniListDiscoverPayload(search: String, popular: Boolean, page:
         args += "genre: \$genre"
         variables.put("genre", genre)
     }
-    if (year != null) {
+    if (status == "THIS_SEASON") {
+        val today = java.time.LocalDate.now()
+        val season = listOf("WINTER", "SPRING", "SUMMER", "FALL")[(today.monthValue - 1) / 3]
+        args += "season: $season"
+        args += "seasonYear: ${today.year}"
+    } else if (year != null) {
         declarations += "\$year: Int"
         args += "seasonYear: \$year"
         variables.put("year", year)
     }
-    if (!status.isNullOrBlank()) {
+    if (!status.isNullOrBlank() && status != "THIS_SEASON") {
         declarations += "\$status: MediaStatus"
         args += "status: \$status"
-        variables.put("status", status)
+        variables.put("status", if (status == "RECENT") "FINISHED" else status)
     }
     val operation = if (declarations.isEmpty()) "query" else "query (${declarations.joinToString(", ")})"
-    val sorting = if (term.isNotEmpty()) "SEARCH_MATCH" else if (popular) "POPULARITY_DESC" else "TRENDING_DESC"
+    val sorting = if (term.isNotEmpty()) "SEARCH_MATCH" else if (status == "RECENT") "END_DATE_DESC" else if (popular) "POPULARITY_DESC" else "TRENDING_DESC"
     args += "type: ANIME"
     args += "isAdult: false"
     args += "sort: $sorting"
@@ -81,12 +89,14 @@ class AniListRepository(
     }
 ) {
     private data class Cache(val until: Long, val items: List<Anime>)
-    private val discoverCache = ConcurrentHashMap<String, Cache>()
-    private val detailCache = ConcurrentHashMap<Int, Pair<Long, Anime>>()
+    private val discoverCache = BoundedCache<String, Cache>(48)
+    private val connections = BoundedCache<Int, List<Pair<String, Anime>>>(128)
+    fun related(id: Int) = connections[id].orEmpty()
+    private val detailCache = BoundedCache<Int, Pair<Long, Anime>>(128)
     private val discoverLocks = Array(32) { Mutex() }
     private val detailLocks = Array(32) { Mutex() }
-    private val cardCache = ConcurrentHashMap<Int, Pair<Long, Anime>>()
-    private val morePages = ConcurrentHashMap<String, Boolean>()
+    private val cardCache = BoundedCache<Int, Pair<Long, Anime>>(512)
+    private val morePages = BoundedCache<String, Boolean>(128)
     private fun key(search: String, popular: Boolean, page: Int = 1,
         genre: String? = null, year: Int? = null, status: String? = null) =
         "${search.trim().lowercase(Locale.ROOT)}:${search.isBlank() && popular}:$page:${genre.orEmpty()}:$year:${status.orEmpty()}"
@@ -128,7 +138,6 @@ class AniListRepository(
         val pageData = response.getJSONObject("data").getJSONObject("Page")
         val media = pageData.getJSONArray("media")
         val items = (0 until media.length()).mapNotNull { media.optJSONObject(it)?.asAnime() }
-        if (discoverCache.size >= 48) discoverCache.clear()
         discoverCache[key] = Cache(System.currentTimeMillis() + 90_000, items)
         morePages[key] = pageData.optJSONObject("pageInfo")?.optBoolean("hasNextPage") ?: (items.size == 24)
         if (page == 1 && search.isBlank() && genre == null && year == null && status == null) withContext(ioDispatcher) {
@@ -147,8 +156,6 @@ class AniListRepository(
     }
 
     private fun rememberCards(items: List<Anime>) {
-        if (cardCache.size > 512) cardCache.entries.removeAll { it.value.first < System.currentTimeMillis() }
-        if (cardCache.size > 512) cardCache.clear()
         val until = System.currentTimeMillis() + 10 * 60_000
         items.forEach { cardCache[it.id] = until to it }
     }
@@ -159,8 +166,31 @@ class AniListRepository(
         val response = request(
             JSONObject().put("query", query).put("variables", JSONObject().put("id", id)))
         failOnGraphqlErrors(response)
-        response.optJSONObject("data")?.optJSONObject("Media")?.asAnime()?.also {
-            if (detailCache.size >= 128) detailCache.clear()
+        val media = response.optJSONObject("data")?.optJSONObject("Media") ?: return@withLock null
+        connections[id] = buildList<Pair<String, Anime>> {
+            fun append(label: String, row: JSONObject?) {
+                if (row == null || row.optString("type") != "ANIME" || row.optBoolean("isAdult") ||
+                    row.optInt("id") <= 0 || row.optInt("id") == id) return
+                add(label to row.asAnime())
+            }
+            val edges = media.optJSONObject("relations")?.optJSONArray("edges") ?: JSONArray()
+            for (index in 0 until edges.length()) {
+                val edge = edges.optJSONObject(index) ?: continue
+                val label = when (edge.optString("relationType")) {
+                    "PREQUEL" -> "Предыстория"
+                    "SEQUEL" -> "Продолжение"
+                    "SIDE_STORY" -> "Ответвление"
+                    "ALTERNATIVE" -> "Другая версия"
+                    else -> "Связано"
+                }
+                append(label, edge.optJSONObject("node"))
+            }
+            val nodes = media.optJSONObject("recommendations")?.optJSONArray("nodes") ?: JSONArray()
+            for (index in 0 until nodes.length()) append("Похожее", nodes.optJSONObject(index)?.optJSONObject("mediaRecommendation"))
+        }.distinctBy { it.second.id }.sortedWith(compareBy<Pair<String, Anime>> {
+            when (it.first) { "Предыстория" -> 0; "Продолжение" -> 1; "Похожее" -> 3; else -> 2 }
+        }.thenBy { it.second.year })
+        media.asAnime().also {
             detailCache[id] = (System.currentTimeMillis() + 10 * 60_000) to it
             rememberCards(listOf(it))
         }
@@ -209,6 +239,11 @@ class AniListRepository(
             status = optString("status").takeUnless { it == "null" }.orEmpty(),
             format = optString("format").takeUnless { it == "null" }.orEmpty(),
             durationMinutes = optInt("duration").takeIf { it > 0 },
+            airingEpisode = optJSONObject("nextAiringEpisode")?.optInt("episode")?.takeIf { it > 0 },
+            airingAt = optJSONObject("nextAiringEpisode")?.optLong("airingAt")?.takeIf { it > 0 },
+            ratingsCount = optJSONObject("stats")?.optJSONArray("scoreDistribution")?.let { scores ->
+                (0 until scores.length()).sumOf { scores.optJSONObject(it)?.optInt("amount") ?: 0 }.takeIf { it > 0 }
+            },
             studios = optJSONObject("studios")?.optJSONArray("nodes")?.let { nodes ->
                 (0 until nodes.length()).mapNotNull { nodes.optJSONObject(it)?.optString("name")?.takeIf(String::isNotBlank) }
             }.orEmpty()

@@ -45,4 +45,10 @@ class KaaSourceQueryTest {
         ]""")
         assertEquals(mapOf(12 to "https://cdn.example/12", 3 to "https://cdn.example/3"), episodeImages(rows))
     }
+    @Test fun explicitSeasonsAndSpecialsCannotWinByFuzzyTitleAlone() {
+        val show = Anime(1,"Show Season 2","Show Season 2","Show 2nd Season","","","",2025,90,12,emptyList(),format="TV")
+        assertFalse(compatibleEdition(show,"Show Season 3","", "tv"))
+        assertFalse(compatibleEdition(show,"Show Season 2","", "movie"))
+        assertTrue(compatibleEdition(show,"Show 2","", "tv"))
+    }
 }

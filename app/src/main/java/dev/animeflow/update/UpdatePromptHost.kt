@@ -62,7 +62,7 @@ fun UpdatePromptHost(checkRequest: Int, automaticPromptAllowed: Boolean = true) 
     }
 
     LaunchedEffect(lifecycle) {
-        UpdateRepository.cleanupAfterInstall(context)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { UpdateRepository.cleanupAfterInstall(context) }
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             runForegroundUpdateChecks { checkForUpdate(manual = false) }
         }
