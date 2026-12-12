@@ -3,6 +3,7 @@ package dev.animeflow.data
 import java.io.IOException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -41,6 +42,23 @@ class SourceResolverTest {
         advanceUntilIdle(); task.await()
         assertEquals(setOf("fast", "slow"), found.map { it.provider }.toSet())
         assertEquals(1, fast.extractions)
+    }
+
+    @Test fun directResumeTakesAnExactEpisodeWithoutWaitingForTheWholeScan() = runTest {
+        val resolver = resolver(StandardTestDispatcher(testScheduler), Adapter("a"))
+        val title = ProviderTitle("slug", "Title", "", 2026, 100, "a")
+        val discovery = MutableStateFlow(SourceDiscoveryState(loading = true))
+        val lookup = async { resolver.resumeEpisode(anime, 1, discovery) }
+        runCurrent()
+        assertFalse(lookup.isCompleted)
+        discovery.value = SourceDiscoveryState(listOf(title), loading = true)
+        runCurrent()
+        assertTrue(lookup.isCompleted)
+        assertEquals(StreamOwner(title, Episode(1, "ep1", "One")), lookup.await())
+        discovery.value = SourceDiscoveryState(listOf(title))
+        assertNull(resolver.resumeEpisode(anime, 2, discovery))
+        discovery.value = SourceDiscoveryState(listOf(title.copy(year = 2025)))
+        assertNull(resolver.resumeEpisode(anime, 1, discovery))
     }
     @Test fun failedProviderDoesNotHideWorkingIndependentProvider() = runTest {
         val broken = Adapter("broken").apply { error = IOException("offline") }
@@ -85,6 +103,19 @@ class SourceResolverTest {
         assertEquals(2, backup.extractions)
         assertEquals(0, primary.invalidations)
         assertEquals(1, backup.invalidations)
+    }
+    @Test fun refreshDoesNotReturnAnOldReserveWithCachedLatencyOrAnExpiredTrack() = runTest {
+        val adapter = Adapter("a")
+        val resolver = resolver(StandardTestDispatcher(testScheduler), adapter)
+        val title = ProviderTitle("slug","Title","",2026,100,"a")
+        val first = resolver.streams(title, Episode(1,"ep1","One")).single()
+        val reserve = first.copy(url = "https://old.example/reserve.m3u8")
+        val stale = first.copy(subtitles = listOf(SubtitleTrack("en","English","https://old.example/sub.vtt")))
+        resolver.verifyStreams(listOf(stale, reserve)) {}
+        val renewed = resolver.refresh(anime, stale)
+        assertEquals(listOf(first), renewed)
+        assertNull(renewed.single().latencyMs)
+        assertEquals(2, adapter.extractions)
     }
     @Test fun retryInvalidatesPartiallyDiscoveredTitleBeforeSlowProvidersFinish() = runTest {
         val fast = Adapter("fast"); val slow = Adapter("slow", 10_000)

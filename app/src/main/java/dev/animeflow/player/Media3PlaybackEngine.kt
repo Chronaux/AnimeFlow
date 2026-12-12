@@ -19,7 +19,9 @@ interface PlaybackEvents {
     fun ended() {}
     fun failed(stream: StreamInfo, kind: PlaybackFailureKind) {}
     fun firstFrame() {}
-    fun progress(position: Long, duration: Long, buffered: Long, speed: Float, playing: Boolean, unmetered: Boolean) {}
+    fun resumed(pausedMs: Long) {}
+    fun progress(position: Long, duration: Long, buffered: Long, speed: Float, playing: Boolean,
+        unmetered: Boolean, endingStart: Long?) {}
     fun rebuffer(stream: StreamInfo, elapsed: Long) {}
 }
 
@@ -32,6 +34,10 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
     private var stream: StreamInfo? = null
     private var animeId = 0
     private var episode = 0
+    private var malId: Int? = null
+    private val skips = EpisodeSkips(scope)
+    internal val intervals = skips.intervals
+    private var pausedAt: Long? = null
     private var revision = -1
     private var foreground = true
     private var resumeWanted = false
@@ -40,6 +46,13 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
     private val network = app.getSystemService(ConnectivityManager::class.java)
     private var bufferingAt = 0L
     private var started = false
+    private fun updateSkips(exo: ExoPlayer) {
+        val profile = store.snapshot.value.profile
+        skips.update(malId, episode, exo.duration, profile.useAniSkip)
+        if (exo.isPlaying && exo.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
+            skips.autoTarget(exo.currentPosition, exo.duration, profile)?.let { exo.seekTo(it) }
+        }
+    }
     private fun unmetered() = runCatching {
         network != null && !network.isActiveNetworkMetered &&
             network.restrictBackgroundStatus != ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
@@ -52,11 +65,14 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
                 delay(1000)
                 val exo = player.value ?: continue
                 if (!foreground) continue
+                updateSkips(exo)
                 val playing = exo.isPlaying
                 if (playing && ++ticks % 4 == 0) save()
-                val nearEnd = shouldPrepare(exo.currentPosition, exo.duration, exo.bufferedPosition, exo.playbackParameters.speed)
+                val ending = skips.endingStart
+                val nearEnd = shouldPrepare(exo.currentPosition, exo.duration, exo.bufferedPosition,
+                    exo.playbackParameters.speed, ending)
                 events.progress(exo.currentPosition, exo.duration, exo.bufferedPosition,
-                    exo.playbackParameters.speed, playing, nearEnd && playing && unmetered())
+                    exo.playbackParameters.speed, playing, nearEnd && playing && unmetered(), ending)
                 if (exo.playbackState != Player.STATE_BUFFERING || !exo.playWhenReady) {
                     bufferingAt = 0L
                     continue
@@ -83,8 +99,9 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
                 .setSelectionFlags(if (normalizeSubtitleLanguage(sub.language, sub.label) == "en") C.SELECTION_FLAG_DEFAULT else 0).build()
         }).build()
 
-    fun play(animeId: Int, episode: Int, stream: StreamInfo, revision: Int = 0) {
+    fun play(animeId: Int, episode: Int, stream: StreamInfo, revision: Int = 0, malId: Int? = null) {
         val old = player.value
+        this.malId = malId
         if (this.animeId == animeId && this.episode == episode && this.stream?.key == stream.key && this.revision == revision && old != null) {
             if (this.stream?.subtitles != stream.subtitles) {
                 val position = old.currentPosition
@@ -96,8 +113,10 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
             return
         }
         val sameEpisode = this.animeId == animeId && this.episode == episode
+        if (!sameEpisode) skips.clear()
         val wanted = if (sameEpisode && old != null) (if (foreground) old.playWhenReady else resumeWanted) else true
         releasePlayer()
+        pausedAt = if (wanted && foreground) null else SystemClock.elapsedRealtime()
         this.animeId = animeId; this.episode = episode; this.stream = stream; this.revision = revision
         val selector = DefaultTrackSelector(app).apply {
             parameters = buildUponParameters().setPreferredAudioLanguages(store.audioLanguage(), "ja", "jpn")
@@ -116,6 +135,15 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
                 if (wifi) 18_000 else 12_000, if (wifi) 48_000 else 26_000, 1_000, if (wifi) 2_000 else 3_000).build())
             .setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
         exo.addListener(object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (player.value !== exo) return
+                val now = SystemClock.elapsedRealtime()
+                if (!playWhenReady) pausedAt = now else {
+                    val since = pausedAt ?: return
+                    pausedAt = null
+                    if (foreground && exo.playbackState != Player.STATE_ENDED) events.resumed(now - since)
+                }
+            }
             override fun onRenderedFirstFrame() { if (player.value === exo) events.firstFrame() }
             override fun onPlaybackStateChanged(state: Int) {
                 if (player.value !== exo) return
@@ -123,10 +151,11 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
                     if (started && bufferingAt > 0L) events.rebuffer(stream, SystemClock.elapsedRealtime() - bufferingAt)
                     started = true
                     bufferingAt = 0L
+                    if (foreground) skips.update(malId, episode, exo.duration, store.snapshot.value.profile.useAniSkip)
                     events.ready()
                 }
                 if (state == Player.STATE_BUFFERING && exo.playWhenReady) bufferingAt = SystemClock.elapsedRealtime()
-                if (state == Player.STATE_ENDED) { store.markCompleted(animeId, episode); events.ended() }
+                if (state == Player.STATE_ENDED) { skips.replay(); store.markCompleted(animeId, episode); events.ended() }
             }
             override fun onPlayerError(error: PlaybackException) {
                 if (player.value !== exo) return
@@ -191,6 +220,6 @@ class Media3PlaybackEngine(context: Context, private val store: WatchStore,
             current.stop()
         }
     }
-    fun clear() { releasePlayer(); stream = null; revision = -1; saving?.cancel(); saving = null }
+    fun clear() { releasePlayer(); stream = null; revision = -1; skips.clear(); saving?.cancel(); saving = null }
     fun close() { clear() }
 }

@@ -21,6 +21,7 @@ interface PlaybackSources {
     suspend fun alternatives(anime: Anime, episodeNumber: Int, exclude: String?, onStreams: suspend (List<StreamInfo>) -> Unit)
     suspend fun verifyStreams(streams: List<StreamInfo>, onVerified: (StreamInfo) -> Unit): List<StreamInfo>
     suspend fun refresh(anime: Anime, stream: StreamInfo): List<StreamInfo>
+    suspend fun reachable(stream: StreamInfo): Boolean = true
     suspend fun prepareNext(show: ProviderTitle, episode: Episode, current: StreamInfo?) = preload(show, episode)
     suspend fun preload(show: ProviderTitle, episode: Episode)
     fun preparedFor(show: ProviderTitle, episode: Episode, current: StreamInfo?): Long = 45_000L
@@ -161,6 +162,38 @@ class SourceResolver(
 
     override suspend fun episodes(show: ProviderTitle) = episodePages(show, 1, "") {}.rows
 
+    /** Race cached matches and the shared catalog scan, looking up only the exact episode. */
+    internal suspend fun resumeEpisode(anime: Anime, number: Int,
+        discovery: StateFlow<SourceDiscoveryState>): StreamOwner? = withTimeoutOrNull(12_000) {
+        channelFlow<StreamOwner> {
+            val seen = mutableSetOf<String>()
+            val slots = Semaphore(2)
+            fun check(shows: List<ProviderTitle>) {
+                for (show in shows) {
+                    if (show.provider !in registry || !plausible(anime, show, show.provider) ||
+                        !seen.add(titleKey(show))) continue
+                    launch {
+                        try {
+                            val episode = slots.withPermit {
+                                withTimeoutOrNull(5_000) {
+                                    fresh(episodeCache[titleKey(show)])?.firstOrNull { it.number == number }
+                                        ?: provider(show).episodeForPlayback(show, number) {
+                                            episodePages(show, number, anime.status) {}.rows
+                                        }
+                                }
+                            }
+                            if (episode?.number == number && episode.slug.isNotBlank()) send(StreamOwner(show, episode))
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (_: Exception) { /* Another match may have this episode. */ }
+                    }
+                }
+            }
+            check(discovery.value.shows)
+            if (seen.isEmpty()) check(metadata.storedShows(anime))
+            discovery.first { check(it.shows); !it.loading }
+        }.firstOrNull()
+    }
+
     override suspend fun episodePages(show: ProviderTitle, preferred: Int, status: String,
         publish: (List<Episode>) -> Unit): EpisodeBatch {
         val key = titleKey(show)
@@ -268,11 +301,27 @@ class SourceResolver(
         stream.owner?.let { extractionComplete.remove(streamKey(it.title, it.episode)) }
         verifiedCache.replaceAll { _, value -> value.copy(data = value.data.filterNot { it.key == stream.key }) }
     }
+    // A validated default network can still be unable to use a URL issued to the previous IP.
+    override suspend fun reachable(stream: StreamInfo) = Http.probeStream(stream) != null
+
     override suspend fun refresh(anime: Anime, stream: StreamInfo): List<StreamInfo> {
         val owner = stream.owner ?: throw SourceException(SourceFailure("", SourceFailureKind.NO_STREAM, "Неизвестное происхождение потока"))
-        reject(stream)
-        provider(owner.title).invalidate(anime.id)
-        return streams(owner.title, owner.episode)
+        val key = streamKey(owner.title, owner.episode)
+        return streamLocks.withLock(key) {
+            // All variants for this provider/episode may belong to the old network.
+            // Neither previous probes nor cached EN tracks can validate a renewed session.
+            val adapter = provider(owner.title)
+            adapter.invalidate(anime.id)
+            extractionComplete.remove(key)
+            verifiedCache.remove(key)
+            StreamRanking.invalidate(stream)
+            val rows = adapter.streams(owner.title, owner.episode).map {
+                StreamRanking.invalidate(it)
+                it.copy(owner = owner, latencyMs = null)
+            }
+            extractionComplete[key] = now() + 90_000
+            StreamRanking.rank(rows)
+        }
     }
     override fun preparedFor(show: ProviderTitle, episode: Episode, current: StreamInfo?): Long {
         val preferred = current?.owner?.title

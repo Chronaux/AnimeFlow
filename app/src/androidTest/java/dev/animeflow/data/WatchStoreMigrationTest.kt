@@ -46,6 +46,7 @@ class WatchStoreMigrationTest {
                 store.save(701, 3, 140_000)
                 store.setPlaybackSpeed(1.25f)
                 store.setSubtitleLanguage("en")
+                store.profile { it.copy(skipOpenings = true, skipEndings = false, skipHints = false) }
                 // A less complete catalog card must not erase cached details.
                 store.cacheAnime(anime.copy(synopsis = ""))
                 store.shutdown()
@@ -55,11 +56,17 @@ class WatchStoreMigrationTest {
                 assertEquals(140_000L, store.position(701, 3))
                 assertEquals(1.25f, store.playbackSpeed(), .001f)
                 assertEquals("en", store.subtitleLanguage())
+                assertTrue(store.snapshot.value.profile.skipOpenings)
+                assertFalse(store.snapshot.value.profile.skipEndings)
+                assertFalse(store.snapshot.value.profile.skipHints)
                 assertEquals("Saved synopsis", store.cachedAnime(701)?.synopsis)
                 val copy = store.exportJson().toString(Charsets.UTF_8)
                 store.save(701, 3, 150_000)
                 store.setPlaybackSpeed(2f)
+                store.profile { it.copy(skipOpenings = false, skipEndings = true) }
                 store.importJson(copy)
+                assertTrue(store.snapshot.value.profile.skipOpenings)
+                assertFalse(store.snapshot.value.profile.skipEndings)
                 assertEquals(150_000L, store.position(701, 3))
                 assertEquals(1.25f, store.playbackSpeed(), .001f)
                 assertTrue("Legacy recovery data must remain intact", prefs.getBoolean("fav_701", false))

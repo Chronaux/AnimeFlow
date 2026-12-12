@@ -62,7 +62,8 @@ internal fun Brand(onCheckUpdates: () -> Unit, feed: Boolean, toggle: () -> Unit
 @Composable
 internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchStore,
     manager: SourceDiscoveryManager, onOpen: (Anime) -> Unit,
-    onCheckUpdates: () -> Unit, searchMode: Boolean = false, onBack: () -> Unit = {}) {
+    onCheckUpdates: () -> Unit, searchMode: Boolean = false, onBack: () -> Unit = {},
+    onResume: (Anime) -> Unit = onOpen) {
     val state by model.state.collectAsStateWithLifecycle()
     val filters = state.filters
     val query = filters.query
@@ -196,7 +197,7 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
                     if ((section == HomeSection.NEW && aired.isEmpty()) || (section == HomeSection.PICKS && picks.isEmpty())) return@forEach
                     item(key = section.name, span = { GridItemSpan(maxLineSpan) }) {
                         when (section) {
-                            HomeSection.CONTINUE -> ContinueWatchingStrip(store, open)
+                            HomeSection.CONTINUE -> ContinueWatchingStrip(store, onResume, open)
                             HomeSection.NEW -> PosterStrip(section.label, aired, open)
                             HomeSection.PICKS -> PosterStrip(section.label, picks, open)
                         }
@@ -282,7 +283,7 @@ internal fun AnimeFeedCard(anime: Anime, onClick: () -> Unit, modifier: Modifier
 }
 
 @Composable
-internal fun ContinueWatchingStrip(store: WatchStore, onOpen: (Anime) -> Unit) {
+internal fun ContinueWatchingStrip(store: WatchStore, onResume: (Anime) -> Unit, onOpen: (Anime) -> Unit) {
     val snapshot by store.snapshot.collectAsStateWithLifecycle()
     val recent = remember(snapshot) { store.recentIds().mapNotNull(store::cachedAnime)
         .filter { store.episode(it.id) > 0 && snapshot.shelf(it.id) == Shelf.WATCHING &&
@@ -296,7 +297,7 @@ internal fun ContinueWatchingStrip(store: WatchStore, onOpen: (Anime) -> Unit) {
             val anime = recent.first()
             val episode = store.episode(anime.id)
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SurfaceOne)
-                .clickable(onClickLabel = "Продолжить ${anime.title}") { onOpen(anime) }.padding(10.dp),
+                .clickable(onClickLabel = "Продолжить ${anime.title}") { onResume(anime) }.padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 AnimePoster(anime, Modifier.width(80.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -309,12 +310,19 @@ internal fun ContinueWatchingStrip(store: WatchStore, onOpen: (Anime) -> Unit) {
                         Text("Продолжить", color = Accent, fontSize = 12.sp)
                     }
                 }
+                IconButton(onClick = { onOpen(anime) }) { Icon(Icons.Default.Info, "О тайтле ${anime.title}", tint = Muted) }
             }
         } else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             recent.forEach { anime ->
-                Column(Modifier.width(112.dp).clickable(onClickLabel = "Продолжить ${anime.title}") { onOpen(anime) }) {
-                    AnimePoster(anime, Modifier.fillMaxWidth())
+                Column(Modifier.width(112.dp).clickable(onClickLabel = "Продолжить ${anime.title}") { onResume(anime) }) {
+                    Box {
+                        AnimePoster(anime, Modifier.fillMaxWidth())
+                        IconButton(onClick = { onOpen(anime) }, modifier = Modifier.align(Alignment.TopEnd)) {
+                            Icon(Icons.Default.Info, "О тайтле ${anime.title}",
+                                Modifier.background(Color.Black.copy(alpha = .65f), CircleShape).padding(4.dp), tint = Color.White)
+                        }
+                    }
                     Text(anime.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 4.dp))
                     val ep = store.episode(anime.id)

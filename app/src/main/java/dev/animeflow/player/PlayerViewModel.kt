@@ -13,7 +13,9 @@ import android.net.NetworkCapabilities
 
 class PlayerViewModel(context: Context, sources: PlaybackSources, private val store: WatchStore,
     private val metrics: LoadingMetrics) : ViewModel() {
-    val controller = PlaybackController(viewModelScope, sources, store.autoNext())
+    val controller = PlaybackController(viewModelScope, sources, store.autoNext()) {
+        store.subtitleLanguage() == "en"
+    }
     val state = controller.state
     private var firstFrameTiming: (() -> Unit)? = null
     val engine = Media3PlaybackEngine(context, store, viewModelScope, object : PlaybackEvents {
@@ -35,8 +37,10 @@ class PlayerViewModel(context: Context, sources: PlaybackSources, private val st
             metrics.sample("rebuffer", elapsed)
             if (elapsed >= 1000) sources.report(stream, stall = true)
         }
-        override fun progress(position: Long, duration: Long, buffered: Long, speed: Float, playing: Boolean, unmetered: Boolean) =
-            controller.progress(position, duration, buffered, speed, playing, unmetered)
+        override fun resumed(pausedMs: Long) = controller.checkSession(pausedMs)
+        override fun progress(position: Long, duration: Long, buffered: Long, speed: Float, playing: Boolean,
+            unmetered: Boolean, endingStart: Long?) =
+            controller.progress(position, duration, buffered, speed, playing, unmetered, endingStart = endingStart)
     })
     init {
         viewModelScope.launch {
@@ -45,13 +49,17 @@ class PlayerViewModel(context: Context, sources: PlaybackSources, private val st
                 val stream = value.stream
                 if (value.phase == PlaybackPhase.FAILED) { engine.stopFailed() }
                 if (request != null && stream != null && value.phase in listOf(PlaybackPhase.CONNECTING, PlaybackPhase.PLAYING))
-                    engine.play(request.anime.id, request.episode.number, stream, value.revision)
+                    engine.play(request.anime.id, request.episode.number, stream, value.revision, request.anime.malId)
             }
         }
     }
     private val network = context.applicationContext.getSystemService(ConnectivityManager::class.java)
     private var listening = false
     private var current: Network? = null
+    private var transports: List<Int>? = null
+    private fun route(caps: NetworkCapabilities) = listOf(NetworkCapabilities.TRANSPORT_WIFI,
+        NetworkCapabilities.TRANSPORT_CELLULAR, NetworkCapabilities.TRANSPORT_ETHERNET,
+        NetworkCapabilities.TRANSPORT_VPN).filter { caps.hasTransport(it) }
     private var reconnect: Job? = null
     private val monitor = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
@@ -60,8 +68,10 @@ class PlayerViewModel(context: Context, sources: PlaybackSources, private val st
                 return
             }
             viewModelScope.launch {
-                if (!listening || current == network) return@launch
+                val next = route(caps)
+                if (!listening || (current == network && transports == next)) return@launch
                 current = network
+                transports = next
                 reconnect?.cancel()
                 reconnect = viewModelScope.launch {
                     kotlinx.coroutines.delay(750)
@@ -70,13 +80,14 @@ class PlayerViewModel(context: Context, sources: PlaybackSources, private val st
             }
         }
         override fun onLost(network: Network) {
-            viewModelScope.launch { if (network == current) { current = null; reconnect?.cancel() } }
+            viewModelScope.launch { if (network == current) { current = null; transports = null; reconnect?.cancel() } }
         }
     }
     private fun listen() {
         if (listening || network == null) return
         runCatching {
             current = network.activeNetwork
+            transports = network.getNetworkCapabilities(current)?.let(::route)
             network.registerDefaultNetworkCallback(monitor)
             listening = true
         }
@@ -86,6 +97,7 @@ class PlayerViewModel(context: Context, sources: PlaybackSources, private val st
         reconnect?.cancel()
         listening = false
         current = null
+        transports = null
     }
     fun open(request: PlaybackRequest) {
         listen()
@@ -103,7 +115,7 @@ class PlayerViewModel(context: Context, sources: PlaybackSources, private val st
     }
     fun autoNext(enabled: Boolean) { store.setAutoNext(enabled); controller.setAutoNext(enabled) }
     fun onStop() { engine.onStop(); controller.onStop() }
-    fun onStart() { engine.onStart(); controller.onStart() }
+    fun onStart() { controller.onStart(); engine.onStart() }
     fun leave() { stopListening(); engine.clear(); controller.close(); firstFrameTiming = null }
     override fun onCleared() { stopListening(); controller.close(); engine.close() }
 }

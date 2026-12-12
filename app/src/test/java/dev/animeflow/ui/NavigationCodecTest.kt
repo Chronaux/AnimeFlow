@@ -18,6 +18,16 @@ class NavigationCodecTest {
         for (value in listOf(null, "broken", "{}", """{"schema":99,"page":"player"}"""))
             assertEquals(NavigationState(), NavigationCodec.decode(value))
     }
+    @Test fun directlyResumedPlaybackKeepsItsOriginAndDoesNotSaveStreamLinks() {
+        val page = Page.Player(anime, ProviderTitle("s", "Title", "", 2025, 95),
+            Episode(4, "four", ""), direct = true)
+        val restored = NavigationCodec.decode(NavigationCodec.encode(NavigationState(page).minimize()))
+        assertEquals(page, restored.expand().page)
+        assertEquals(Page.Home, restored.expand().origin)
+        assertEquals(5, resumeNumber(4, true, 0))
+        assertEquals(4, resumeNumber(4, true, 10_000))
+        assertEquals(4, resumeNumber(4, false, 0))
+    }
     @Test fun everyTopLevelTabAndDetailOriginSurvivesSerialization() {
         for (tab in listOf(Page.Home, Page.Search, Page.Favorites)) {
             val state = NavigationState(tab)

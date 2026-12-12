@@ -18,6 +18,9 @@ class PlaybackControllerTest {
     private class Sources(var primary: List<StreamInfo>, var backup: List<StreamInfo> = emptyList()) : PlaybackSources {
         var waitForBackup = 0L; var primaryWait = 0L
         var refreshes = 0; var refreshed: List<StreamInfo> = emptyList()
+        var refreshDelay = 0L
+        var reachable = true
+        var probes = 0
         val rejected = mutableListOf<StreamInfo>()
         var rows = listOf(Episode(1, "ep1", "One"), Episode(2, "ep2", "Two"))
         var episodeDelay = 0L
@@ -31,7 +34,10 @@ class PlaybackControllerTest {
             delay(waitForBackup); onStreams(backup)
         }
         override suspend fun verifyStreams(streams: List<StreamInfo>, onVerified: (StreamInfo) -> Unit) = streams.onEach(onVerified)
-        override suspend fun refresh(anime: Anime, stream: StreamInfo): List<StreamInfo> { refreshes++; return refreshed }
+        override suspend fun reachable(stream: StreamInfo): Boolean { probes++; return reachable }
+        override suspend fun refresh(anime: Anime, stream: StreamInfo): List<StreamInfo> {
+            refreshes++; delay(refreshDelay); return refreshed
+        }
         override suspend fun preload(show: ProviderTitle, episode: Episode) { prepared++ }
         override fun reject(stream: StreamInfo) { rejected += stream }
         override fun invalidate(animeId: Int) {}
@@ -134,15 +140,19 @@ class PlaybackControllerTest {
     @Test fun englishTrackWithinTheGraceWindowWinsAndLateResultsDoNotRestartPlayback() = runTest {
         val bare = stream("bare", false)
         val english = stream("english")
-        val sources = Sources(listOf(bare), listOf(english)).apply { waitForBackup = 100 }
+        val sources = Sources(listOf(bare), listOf(english)).apply { waitForBackup = 2200 }
         val controller = PlaybackController(backgroundScope, sources)
         val request = PlaybackRequest(anime, title, episode)
         controller.open(request)
-        advanceTimeBy(110); runCurrent()
+        advanceTimeBy(2199); runCurrent()
+        assertNull(controller.state.value.stream)
+        advanceTimeBy(1); runCurrent()
         assertEquals(english, controller.state.value.stream)
         sources.waitForBackup = 4000
         controller.open(request, force = true)
-        advanceTimeBy(251); runCurrent()
+        advanceTimeBy(2999); runCurrent()
+        assertNull(controller.state.value.stream)
+        advanceTimeBy(1); runCurrent()
         assertEquals(bare, controller.state.value.stream)
         advanceTimeBy(4000); runCurrent()
         assertEquals(bare, controller.state.value.stream)
@@ -162,6 +172,104 @@ class PlaybackControllerTest {
         advanceTimeBy(1); runCurrent()
         assertEquals(high, controller.state.value.stream)
         assertEquals(listOf(high, low), controller.state.value.servers)
+        controller.close()
+    }
+
+    @Test fun englishGraceDoesNotDelayManualChoicesDisabledSubsOrCompletedSearch() = runTest {
+        val bare = stream("bare", false)
+        val sources = Sources(listOf(bare), listOf(stream("en"))).apply { waitForBackup = 4000 }
+        val request = PlaybackRequest(anime, title, episode)
+        val manual = PlaybackController(backgroundScope, sources)
+        manual.open(request); runCurrent()
+        manual.select(bare); advanceTimeBy(4100); runCurrent()
+        assertEquals(bare, manual.state.value.stream)
+        manual.close()
+        val off = PlaybackController(backgroundScope, sources, preferEnglish = { false })
+        off.open(request); runCurrent()
+        assertEquals(bare, off.state.value.stream)
+        off.close()
+        sources.waitForBackup = 0; sources.backup = emptyList()
+        val completed = PlaybackController(backgroundScope, sources)
+        completed.open(request); runCurrent()
+        assertEquals(bare, completed.state.value.stream)
+        completed.close()
+    }
+
+    @Test fun refreshAfterLongPauseRetainsQualityAndEnglishAndIgnoresUnchangedLinks() = runTest {
+        val active = stream("active")
+        val sources = Sources(listOf(active))
+        val controller = PlaybackController(backgroundScope, sources)
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent(); controller.ready()
+        val revision = controller.state.value.revision
+        controller.checkSession(pausedMs = 89_999); runCurrent()
+        assertEquals(0, sources.refreshes)
+        for (replacement in listOf(listOf(stream("other").copy(latencyMs = 1), active),
+            listOf(stream("bare", false)), listOf(stream("low").copy(maxVideoHeight = 480)))) {
+            sources.refreshed = replacement
+            controller.checkSession(pausedMs = 90_000); runCurrent()
+            assertEquals(active, controller.state.value.stream)
+            assertEquals(revision, controller.state.value.revision)
+        }
+        val fresh = stream("fresh")
+        sources.refreshed = listOf(fresh)
+        controller.checkSession(pausedMs = 90_000); runCurrent()
+        assertEquals(fresh, controller.state.value.stream)
+        assertEquals(revision + 1, controller.state.value.revision)
+        assertEquals(listOf(fresh), controller.state.value.servers)
+        controller.close()
+    }
+
+    @Test fun expiryOfSubtitleAloneRefreshesEvenAfterAShortPause() = runTest {
+        val now = System.currentTimeMillis()
+        val active = stream("same")
+        val old = active.copy(subtitles = listOf(active.subtitles.single().copy(url = "https://cdn.example/en?exp=${now + 25000}")))
+        val sources = Sources(listOf(old)).apply { refreshed = listOf(active) }
+        val controller = PlaybackController(backgroundScope, sources)
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent(); controller.ready()
+        controller.checkSession(5000, now = now); runCurrent()
+        assertEquals(1, sources.refreshes)
+        assertEquals(active, controller.state.value.stream)
+        assertEquals(active.subtitles, controller.state.value.servers.single().subtitles)
+        controller.close()
+    }
+
+    @Test fun validatedNetworkOnlyRenewsBrokenLinksAndHonorsBackgroundAndManualChoice() = runTest {
+        val active = stream("active")
+        val backup = stream("manual").copy(owner = StreamOwner(title.copy(provider = "reserve"), episode))
+        val stale = stream("stale")
+        val sources = Sources(listOf(active, stale), listOf(backup)).apply { refreshed = listOf(stream("fresh")) }
+        val controller = PlaybackController(backgroundScope, sources)
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent(); controller.ready()
+        controller.networkRestored(); runCurrent()
+        assertEquals(1, sources.probes); assertEquals(0, sources.refreshes)
+        sources.reachable = false
+        controller.onStop(); controller.networkRestored(); runCurrent()
+        assertEquals(1, sources.probes)
+        controller.onStart(); runCurrent()
+        assertEquals("fresh", controller.state.value.stream?.server)
+        assertEquals(setOf("fresh", "manual"), controller.state.value.servers.map { it.server }.toSet())
+        controller.ready()
+        sources.refreshDelay = 2000; sources.refreshed = listOf(stream("late"))
+        controller.networkRestored(); runCurrent()
+        controller.select(backup); advanceTimeBy(3000); runCurrent()
+        assertEquals(backup, controller.state.value.stream)
+        controller.close()
+    }
+
+    @Test fun endingPreparationRespectsNetworkBufferAndPlaybackSpeed() = runTest {
+        val sources = Sources(listOf(stream("a")))
+        val controller = PlaybackController(backgroundScope, sources)
+        controller.open(PlaybackRequest(anime, title, episode)); runCurrent(); controller.ready()
+        fun tick(speed: Float = 2f, unmetered: Boolean = true, buffer: Long = 1_300_000) {
+            controller.progress(1_220_000, 1_410_000, buffer, speed, true, unmetered, endingStart = 1_300_000)
+            runCurrent()
+        }
+        tick(speed = 1f); tick(unmetered = false); tick(buffer = 1_225_000)
+        assertEquals(0, sources.prepared)
+        tick(); tick()
+        assertEquals(1, sources.prepared)
+        assertFalse(shouldPrepare(100_000, 1_410_000, 200_000, 1f, 130_000))
+        assertTrue(shouldPrepare(1_390_000, 1_410_000, 1_410_000, 1f))
         controller.close()
     }
 
