@@ -2,11 +2,13 @@ package dev.animeflow.ui.state
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import dev.animeflow.AppContainer
 import dev.animeflow.data.*
 import dev.animeflow.data.local.AnimeJson
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.*
 import org.json.JSONObject
 
 sealed interface Page {
@@ -14,7 +16,8 @@ sealed interface Page {
     data object Favorites : Page
     data object Search : Page
     data class Detail(val anime: Anime) : Page
-    data class Player(val anime: Anime, val show: ProviderTitle, val episode: Episode) : Page
+    data class Player(val anime: Anime, val show: ProviderTitle, val episode: Episode,
+        val direct: Boolean = false) : Page
 }
 
 data class NavigationState(val page: Page = Page.Home, val origin: Page = Page.Home,
@@ -42,6 +45,7 @@ object NavigationCodec {
         // Details are reloaded from Room/network; keep the Android saved state bounded.
         anime?.let { put("anime", AnimeJson.encode(it.copy(synopsis = ""))) }
         if (page is Page.Player) {
+            put("direct", page.direct)
             put("provider", page.show.provider); put("slug", page.show.slug)
             put("showTitle", page.show.title); put("originalTitle", page.show.originalTitle)
             put("showYear", page.show.year); put("score", page.show.score)
@@ -67,7 +71,7 @@ object NavigationCodec {
                     require(provider in listOf("kaa", "anipm", "anipm-pk", "dunya") || provider.startsWith("anivexa:"))
                     Page.Player(anime, ProviderTitle(slug, row.optString("showTitle"), row.optString("originalTitle"),
                         row.optInt("showYear").takeIf { it > 0 }, row.optInt("score"), provider),
-                        Episode(number, episodeSlug, row.optString("episodeTitle")))
+                        Episode(number, episodeSlug, row.optString("episodeTitle")), row.optBoolean("direct"))
                 }
             }
             else -> tab(kind)
@@ -81,7 +85,43 @@ object NavigationCodec {
 class AppViewModel(private val saved: SavedStateHandle, val container: AppContainer) : ViewModel() {
     private val mutableNavigation = MutableStateFlow(NavigationCodec.decode(saved["navigation"]))
     val navigation = mutableNavigation.asStateFlow()
+    private val mutableResuming = MutableStateFlow<Anime?>(null)
+    val resuming = mutableResuming.asStateFlow()
+    private var resumeJob: Job? = null
+    fun cancelResume() {
+        resumeJob?.cancel()
+        resumeJob = null
+        if (mutableResuming.value != null) container.discovery.stopScan()
+        mutableResuming.value = null
+    }
+
+    fun resume(anime: Anime) {
+        if (navigation.value.page != Page.Home || resuming.value != null) return
+        val store = container.store
+        val last = store.episode(anime.id)
+        val number = resumeNumber(last, store.isCompleted(anime.id, last), store.position(anime.id, last))
+        val mini = navigation.value.mini
+        if (mini?.anime?.id == anime.id && mini.episode.number == number) { expand(); return }
+        previousDetails.clear()
+        mutableResuming.value = anime
+        container.discovery.open(anime)
+        resumeJob = viewModelScope.launch {
+            val match = container.sources.resumeEpisode(anime, number, container.discovery.observe(anime.id))
+            ensureActive()
+            mutableResuming.value = null
+            resumeJob = null
+            if (match == null) {
+                // Keep the list and manual source choice available if the next number is missing.
+                open(anime)
+            } else {
+                container.discovery.stopScan()
+                navigate(NavigationState(Page.Player(anime, match.title, match.episode, direct = true)))
+            }
+        }
+    }
+    override fun onCleared() = cancelResume()
     private fun navigate(state: NavigationState) {
+        cancelResume()
         saved["navigation"] = NavigationCodec.encode(state)
         mutableNavigation.value = state
     }
@@ -91,6 +131,7 @@ class AppViewModel(private val saved: SavedStateHandle, val container: AppContai
     fun dismissMini() = navigate(navigation.value.copy(mini = null))
     private val previousDetails = ArrayDeque<Anime>()
     fun open(anime: Anime) {
+        cancelResume()
         val previous = navigation.value.page as? Page.Detail
         if (previous != null) {
             if (previousDetails.size >= 12) previousDetails.removeFirst()
@@ -108,7 +149,7 @@ class AppViewModel(private val saved: SavedStateHandle, val container: AppContai
     fun back() {
         val state = navigation.value
         navigate(state.copy(page = when (val page = state.page) {
-            is Page.Player -> Page.Detail(page.anime)
+            is Page.Player -> if (page.direct) state.origin else Page.Detail(page.anime)
             is Page.Detail -> previousDetails.removeLastOrNull()?.let { Page.Detail(it) } ?: state.origin
             else -> Page.Home
         }))

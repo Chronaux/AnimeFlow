@@ -148,7 +148,7 @@ fun PlayerPage(
             }
             stream != null -> EmbeddedPlayer(
                 stream!!, anime.id, episode.number, store,
-                malId = anime.malId.takeIf { watch.profile.skipHints }, availableServers = servers, onScanAll = model.controller::scanAll, scanningAll = state.scanningAll,
+                malId = anime.malId, availableServers = servers, onScanAll = model.controller::scanAll, scanningAll = state.scanningAll,
                 onSelectServer = model.controller::select,
                 onStreamFailed = { _, _ -> },
                 fullscreen = fullscreen, onToggleFullscreen = { fullscreen = !fullscreen },
@@ -346,7 +346,7 @@ internal fun EmbeddedPlayer(
     }
     DisposableEffect(engine) { onDispose { if (retainedEngine == null) engine.close() } }
     LaunchedEffect(engine, stream, animeId, episodeNumber) {
-        if (retainedEngine == null) engine.play(animeId, episodeNumber, stream)
+        if (retainedEngine == null) engine.play(animeId, episodeNumber, stream, malId = malId)
     }
     val nativePlayer by engine.player.collectAsStateWithLifecycle()
     val exo = nativePlayer ?: return
@@ -450,10 +450,9 @@ internal fun EmbeddedPlayer(
         onDispose { exo.removeListener(listener) }
     }
 
-    val intervals by produceState<List<SkipInterval>>(emptyList(), malId, episodeNumber, durationMs / 1000) {
-        value = emptyList()
-        if (malId != null && durationMs > 0) value = SkipTimes.load(malId, episodeNumber, durationMs)
-    }
+    val intervals by engine.intervals.collectAsStateWithLifecycle()
+    val snapshot by store.snapshot.collectAsStateWithLifecycle()
+    val profile = snapshot.profile
     LaunchedEffect(exo) {
         while (true) {
             positionMs = exo.currentPosition.coerceAtLeast(0)
@@ -511,8 +510,10 @@ internal fun EmbeddedPlayer(
                 modifier = Modifier.align(Alignment.CenterEnd).padding(16.dp).background(Color.Black.copy(alpha = .65f), RoundedCornerShape(28.dp))) {
                 Icon(Icons.Default.LockOpen, "Разблокировать управление", tint = Color.White)
             }
-        } else PlayerGestureSurface(
+        } else key(exo) { PlayerGestureSurface(
             onZoom = { zoomed = it },
+            canHoldSpeed = playWhenReady && playbackState != Player.STATE_ENDED &&
+                exo.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH),
             canSeek = durationMs > 0 && exo.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM),
             fullscreen = fullscreen,
             onSwipeDown = if (fullscreen) onToggleFullscreen else onMinimize,
@@ -532,15 +533,15 @@ internal fun EmbeddedPlayer(
                 val target = (exo.currentPosition + delta).coerceIn(0, durationMs.coerceAtLeast(0))
                 exo.seekTo(target); positionMs = target; controlInteraction++
             }, onHoldSpeed = { held ->
-                if (held != temporarySpeed) {
+                if (held != temporarySpeed && engine.player.value === exo) {
                     temporarySpeed = held
                     exo.setPlaybackSpeed(if (held) 2f else speed)
                 }
-            }, modifier = Modifier.fillMaxSize())
-        if (!locked && !settingsMenu && !controlsVisible) {
+            }, modifier = Modifier.fillMaxSize()) }
+        if (profile.skipHints && !locked && !settingsMenu && !controlsVisible) {
             intervals.firstOrNull { positionMs >= it.start && positionMs < it.end - 500 }?.let { interval ->
                 FilledTonalButton(onClick = { exo.seekTo(interval.end); positionMs = interval.end },
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp)) { Text(interval.label) }
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp)) { Text(interval.kind.label) }
             }
         }
         androidx.compose.animation.AnimatedVisibility(visible = !locked && (controlsVisible || settingsMenu),
@@ -588,6 +589,7 @@ internal fun EmbeddedPlayer(
                     "audio" -> "Аудиодорожка"
                     "speed" -> "Скорость воспроизведения"
                     "captionStyle" -> "Размер субтитров"
+                    "skip" -> "Пропуски AniSkip"
                     else -> "Настройки плеера"
                 }, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                 if (settingsSection == "root") {
@@ -623,9 +625,9 @@ internal fun EmbeddedPlayer(
                         leadingIcon = { Icon(Icons.Default.Speed, null) },
                         onClick = { settingsSection = "speed" }
                     )
-                    DropdownMenuItem(text = { Text("Подсказки AniSkip") },
-                        trailingIcon = { Switch(store.snapshot.value.profile.skipHints, onCheckedChange = null) },
-                        onClick = { store.profile { it.copy(skipHints = !it.skipHints) }; settingsMenu = false })
+                    DropdownMenuItem(text = { Text("Пропуски AniSkip") },
+                        leadingIcon = { Icon(Icons.Default.FastForward, null) },
+                        onClick = { settingsSection = "skip" })
                     DropdownMenuItem(text = { Text("Заблокировать управление") },
                         leadingIcon = { Icon(Icons.Default.Lock, null) },
                         onClick = { settingsMenu = false; controlsVisible = false; locked = true })
@@ -637,6 +639,20 @@ internal fun EmbeddedPlayer(
                     )
                     HorizontalDivider()
                     when (settingsSection) {
+                        "skip" -> {
+                            DropdownMenuItem(text = { Text("Показывать кнопку пропуска") },
+                                trailingIcon = { Switch(profile.skipHints, onCheckedChange = null) },
+                                onClick = { store.profile { it.copy(skipHints = !it.skipHints) } })
+                            DropdownMenuItem(text = { Text("Пропускать опенинги") },
+                                trailingIcon = { Switch(profile.skipOpenings, onCheckedChange = null) },
+                                onClick = { store.profile { it.copy(skipOpenings = !it.skipOpenings) } })
+                            DropdownMenuItem(text = { Text("Пропускать эндинги") },
+                                trailingIcon = { Switch(profile.skipEndings, onCheckedChange = null) },
+                                onClick = { store.profile { it.copy(skipEndings = !it.skipEndings) } })
+                            Text(if (malId == null) "Для этого тайтла нет идентификатора MAL. Настройки сохранятся для других тайтлов."
+                                else "Автопропуск срабатывает один раз за серию, если есть подходящие метки AniSkip. Повторы пропускаются вручную.",
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = Muted, fontSize = 12.sp)
+                        }
                         "servers" -> {
                             onScanAll?.let { action ->
                                 TextButton(onClick = action, enabled = !scanningAll) {

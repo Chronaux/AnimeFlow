@@ -35,14 +35,21 @@ internal fun linkExpiry(url: String): Long? = runCatching {
     }
 }.getOrNull()
 
-internal fun StreamInfo.validUntil(now: Long): Long =
+internal fun StreamInfo.linkDeadline(): Long? =
     (listOf(url) + subtitles.map { it.url }).mapNotNull(::linkExpiry).minOrNull()
-        ?.let { minOf(it - 8_000L, now + 90_000L) } ?: (now + 90_000L)
+
+internal fun StreamInfo.validUntil(now: Long): Long =
+    linkDeadline()?.let { minOf(it - 8_000L, now + 90_000L) } ?: (now + 90_000L)
 
 internal fun List<Episode>.consecutive(current: Int) = firstOrNull { it.number == current + 1 }
 
-internal fun List<Episode>.resumeTarget(last: Int, completed: Boolean, position: Long): Episode? = when {
-    last <= 0 -> firstOrNull { it.number == 1 }
-    completed && position == 0L -> consecutive(last)
-    else -> firstOrNull { it.number == last }
+internal fun resumeNumber(last: Int, completed: Boolean, position: Long) = when {
+    last <= 0 -> 1
+    completed && position == 0L -> last + 1
+    else -> last
+}
+
+internal fun List<Episode>.resumeTarget(last: Int, completed: Boolean, position: Long): Episode? {
+    val target = resumeNumber(last, completed, position)
+    return firstOrNull { it.number == target }
 }

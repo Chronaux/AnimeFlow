@@ -18,7 +18,7 @@ data class PlaybackState(
 
 /** Session policy has no Compose, Context or ExoPlayer dependency. Calls are serialized on main. */
 class PlaybackController(private val scope: CoroutineScope, private val sources: PlaybackSources,
-    autoNext: Boolean = true) {
+    autoNext: Boolean = true, private val preferEnglish: () -> Boolean = { true }) {
     private val mutableState = MutableStateFlow(PlaybackState(autoNext = autoNext))
     val state = mutableState.asStateFlow()
     private var generation = 0L
@@ -32,7 +32,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     private var connectedAt = 0L
     private var frameReported = false
     private var countdown: Job? = null
-    private var subtitleGrace: Job? = null
+    private var sessionCheck: Job? = null
     private var qualityGrace: Job? = null
     private var discovering = false
     private val failed = HashSet<StreamKey>()
@@ -106,15 +106,10 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     private fun chooseAutomatic(epoch: Long) {
         val best = state.value.servers.firstOrNull(::allowed) ?: return
         if (!discovering) { connect(best); return }
-        if (VideoQuality.tier(best.maxVideoHeight) == 2) {
-            if (StreamRanking.hasEnglish(best) || state.value.phase == PlaybackPhase.RECOVERING) {
-                connect(best)
-            } else if (subtitleGrace?.isActive != true) {
-                subtitleGrace = scope.launch {
-                    delay(250)
-                    if (canChoose(epoch)) state.value.servers.firstOrNull(::allowed)?.let(::connect)
-                }
-            }
+        // One deadline for both quality and subtitles, even if the first Full HD stream arrives late.
+        if (VideoQuality.tier(best.maxVideoHeight) == 2 &&
+            (StreamRanking.hasEnglish(best) || !preferEnglish() || state.value.phase == PlaybackPhase.RECOVERING)) {
+            connect(best)
         } else if (qualityGrace?.isActive != true) {
             qualityGrace = scope.launch {
                 delay(3000)
@@ -134,7 +129,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
         frameReported = false
         preload?.cancel()
         prepared = null
-        subtitleGrace?.cancel(); qualityGrace?.cancel()
+        sessionCheck?.cancel(); qualityGrace?.cancel()
         mutableState.update { it.copy(stream = stream, phase = PlaybackPhase.CONNECTING,
             error = null, ended = false, revision = it.revision + 1) }
     }
@@ -158,11 +153,11 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
 
     /** Called by the engine also in mini mode. Re-evaluate on every tick, including late pages. */
     fun progress(position: Long, duration: Long, buffered: Long, speed: Float, playing: Boolean,
-        unmetered: Boolean, now: Long = System.nanoTime() / 1_000_000L) {
+        unmetered: Boolean, now: Long = System.nanoTime() / 1_000_000L, endingStart: Long? = null) {
         val request = state.value.request ?: return
         val next = state.value.episodes.consecutive(request.episode.number)
         if (!foreground || !playing || !unmetered || next == null ||
-            !shouldPrepare(position, duration, buffered, speed)) {
+            !shouldPrepare(position, duration, buffered, speed, endingStart)) {
             if (preload?.isActive == true) { preload?.cancel(); prepared = null }
             return
         }
@@ -209,7 +204,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     fun failure(stream: StreamInfo, kind: PlaybackFailureKind) {
         val request = state.value.request ?: return
         if (state.value.stream?.key != stream.key || state.value.phase !in listOf(PlaybackPhase.CONNECTING, PlaybackPhase.PLAYING)) return
-        preload?.cancel(); countdown?.cancel()
+        sessionCheck?.cancel(); preload?.cancel(); countdown?.cancel()
         lastNetworkFailure = kind == PlaybackFailureKind.NETWORK
         sources.report(stream)
         requireEnglish = requireEnglish || StreamRanking.hasEnglish(stream)
@@ -228,10 +223,10 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
                     val fresh = sources.refresh(request.anime, stream)
                     val verified = sources.verifyStreams(fresh) {}
                     if (epoch != generation) return@launch
-                    val choice = StreamRanking.rank(verified).firstOrNull { !requireEnglish || StreamRanking.hasEnglish(it) }
+                    val choice = StreamRanking.rank(verified).firstOrNull(::allowed)
                     if (choice != null) {
                         if (choice.key != stream.key) failed.add(stream.key)
-                        mutableState.update { it.copy(servers = StreamRanking.rank(it.servers + verified)) }
+                        replaceServers(stream, verified)
                         val better = state.value.servers.firstOrNull(::allowed)
                             ?.takeIf { VideoQuality.tier(it.maxVideoHeight) > VideoQuality.tier(choice.maxVideoHeight) }
                         connect(better ?: choice); return@launch
@@ -253,12 +248,63 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
         }
     }
     private fun terminal(message: String) {
-        subtitleGrace?.cancel(); qualityGrace?.cancel()
+        sessionCheck?.cancel(); qualityGrace?.cancel()
         mutableState.update { it.copy(stream = null, phase = PlaybackPhase.FAILED, error = message) }
+    }
+    private fun replaceServers(old: StreamInfo, verified: List<StreamInfo>) {
+        // An unchanged manifest can get a different subtitle token. Do not merge expired tracks back in.
+        val replaced = verified.mapTo(mutableSetOf(old.key)) { it.key }
+        mutableState.update { row ->
+            row.copy(servers = StreamRanking.rank(row.servers.filterNot { it.key in replaced } + verified, sources::score))
+        }
+    }
+
+    /** Keep the existing player alive during a best-effort refresh. Normal failure recovery stays available. */
+    fun checkSession(pausedMs: Long = 0, networkChanged: Boolean = false, now: Long = System.currentTimeMillis()) {
+        val value = state.value
+        val request = value.request ?: return
+        val stream = value.stream ?: return
+        if (!foreground || value.ended || stream.owner == null ||
+            value.phase !in listOf(PlaybackPhase.PLAYING, PlaybackPhase.CONNECTING)) return
+        val expiring = (stream.linkDeadline() ?: Long.MAX_VALUE) <= now + 30_000L
+        val longPause = pausedMs >= 90_000L
+        if (!networkChanged && !expiring && !longPause) return
+        if (networkChanged) sessionCheck?.cancel() else if (sessionCheck?.isActive == true) return
+        val epoch = generation
+        sessionCheck = scope.launch {
+            try {
+                withTimeoutOrNull(12_000) {
+                    if (!expiring && !longPause) {
+                        val reachable = try { sources.reachable(stream) }
+                        catch (cancel: CancellationException) { throw cancel }
+                        catch (_: Exception) { false }
+                        if (reachable) return@withTimeoutOrNull
+                    }
+                    val fresh = sources.refresh(request.anime, stream)
+                    val verified = sources.verifyStreams(fresh) {}
+                    ensureActive()
+                    if (generation != epoch || !foreground || state.value.revision != value.revision ||
+                        state.value.ended || state.value.stream?.key != stream.key) return@withTimeoutOrNull
+                    val current = state.value.stream ?: return@withTimeoutOrNull
+                    val choice = StreamRanking.rank(verified, sources::score).firstOrNull {
+                        allowed(it) && (!StreamRanking.hasEnglish(current) || StreamRanking.hasEnglish(it)) &&
+                            VideoQuality.tier(it.maxVideoHeight) >= VideoQuality.tier(current.maxVideoHeight)
+                    } ?: return@withTimeoutOrNull
+                    if (choice.key == current.key && choice.subtitles == current.subtitles) return@withTimeoutOrNull
+                    replaceServers(current, verified)
+                    connect(choice)
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { /* A probe must never stop a working stream. */ }
+        }
     }
     fun networkRestored() {
         if (!foreground) { reconnectPending = true; return }
         val value = state.value
+        if (value.phase == PlaybackPhase.PLAYING || value.phase == PlaybackPhase.CONNECTING) {
+            checkSession(networkChanged = true)
+            return
+        }
         if (!lastNetworkFailure || value.phase != PlaybackPhase.FAILED || value.request == null) return
         val english = requireEnglish
         open(value.request, force = true, keepEnglish = english)
@@ -297,6 +343,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
         mutableState.update { it.copy(ended = false, pendingEpisode = null) }
     }
     fun ended() {
+        sessionCheck?.cancel()
         mutableState.update { it.copy(ended = true) }
         startCountdown()
     }
@@ -318,6 +365,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     }
     fun onStop() {
         foreground = false
+        sessionCheck?.cancel()
         prepared = null
         countdown?.cancel(); preload?.cancel()
         mutableState.update { it.copy(nextCountdown = null, pendingEpisode = null) }
@@ -331,7 +379,7 @@ class PlaybackController(private val scope: CoroutineScope, private val sources:
     fun consumeNext(): Episode? = state.value.pendingEpisode.also { mutableState.update { row -> row.copy(pendingEpisode = null) } }
     private fun stopJobs() {
         fullScan?.cancel()
-        subtitleGrace?.cancel(); qualityGrace?.cancel(); discovery?.cancel(); episodeJob?.cancel(); recovery?.cancel(); preload?.cancel(); countdown?.cancel()
+        sessionCheck?.cancel(); qualityGrace?.cancel(); discovery?.cancel(); episodeJob?.cancel(); recovery?.cancel(); preload?.cancel(); countdown?.cancel()
         discovering = false
     }
     fun close() { stopJobs(); generation++; mutableState.value = PlaybackState(autoNext = state.value.autoNext) }

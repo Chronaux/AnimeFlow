@@ -214,7 +214,8 @@ internal fun PlayerChrome(
 internal fun PlayerGestureSurface(canSeek: Boolean, onTap: () -> Unit, onSkip: (Long) -> Unit,
     onHoldSpeed: (Boolean) -> Unit, modifier: Modifier = Modifier,
     fullscreen: Boolean = false, onSwipeDown: (() -> Unit)? = null, onSwipeUp: (() -> Unit)? = null,
-    onLevel: ((Boolean, Float) -> Float)? = null, onZoom: ((Boolean) -> Unit)? = null) {
+    onLevel: ((Boolean, Float) -> Float)? = null, onZoom: ((Boolean) -> Unit)? = null,
+    canHoldSpeed: Boolean = true) {
     val zoom by rememberUpdatedState(onZoom)
     var dragSeconds by remember { mutableIntStateOf(0) }
     var feedback by remember { mutableIntStateOf(0) }
@@ -228,7 +229,10 @@ internal fun PlayerGestureSurface(canSeek: Boolean, onTap: () -> Unit, onSkip: (
     val skip by rememberUpdatedState(onSkip)
     val hold by rememberUpdatedState(onHoldSpeed)
     LaunchedEffect(feedbackVersion) { delay(800); feedback = 0 }
-    DisposableEffect(Unit) { onDispose { hold(false) } }
+    fun releaseSpeed() {
+        if (held) { held = false; hold(false) }
+    }
+    DisposableEffect(canHoldSpeed, fullscreen) { onDispose { releaseSpeed() } }
     Box(modifier.testTag("player-gesture-surface").semantics {
         contentDescription = "Область видео"
         onClick(label = "Показать управление") { tap(); true }
@@ -294,15 +298,15 @@ internal fun PlayerGestureSurface(canSeek: Boolean, onTap: () -> Unit, onSkip: (
                 adjust?.invoke(left, -delta / size.height.coerceAtLeast(1))?.let { level = left to it }
             }
         }
-    }.pointerInput(canSeek) {
+    }.pointerInput(canSeek, canHoldSpeed, fullscreen) {
         detectTapGestures(onTap = { tap() }, onDoubleTap = { point ->
             if (canSeek) {
                 val delta = if (point.x < size.width / 2) -10_000L else 10_000L
                 feedback = (if ((feedback < 0) == (delta < 0)) feedback else 0) + (delta / 1000).toInt()
                 feedbackVersion++; skip(delta)
             }
-        }, onLongPress = { if (canSeek) { held = true; hold(true) } }, onPress = {
-            try { tryAwaitRelease() } finally { if (held) { held = false; hold(false) } }
+        }, onLongPress = { if (canHoldSpeed) { held = true; hold(true) } }, onPress = {
+            try { tryAwaitRelease() } finally { releaseSpeed() }
         })
     }) {
         if (dragSeconds != 0) Text((if (dragSeconds > 0) "+" else "") + "$dragSeconds с",

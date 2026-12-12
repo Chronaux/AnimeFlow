@@ -143,6 +143,23 @@ class PlayerUiTest {
         compose.runOnIdle { assertTrue(holdEvents.contains(true)); assertFalse(holding) }
     }
 
+    @Test fun speedHoldIsIndependentOfSeekingAndRestoredOnPointerCancellation() {
+        var speed = 1.25f
+        val changes = mutableListOf<Float>()
+        compose.setContent { TestScene {
+            PlayerGestureSurface(canSeek = false, onTap = {}, onSkip = { error("Unexpected seek") },
+                onHoldSpeed = { speed = if (it) 2f else 1.25f; changes += speed },
+                modifier = Modifier.fillMaxSize())
+        } }
+        compose.onNodeWithTag("player-gesture-surface").performTouchInput {
+            down(center)
+            advanceEventTime(900)
+            moveTo(center)
+            cancel()
+        }
+        compose.runOnIdle { assertEquals(listOf(2f, 1.25f), changes) }
+    }
+
     @Test fun catalogUsesCompactWideFeedCards() {
         val anime = Anime(154587,"Frieren: Beyond Journey’s End","Frieren","Sousou no Frieren","","","",2023,93,28,listOf("Adventure"),52991)
         var opened = false

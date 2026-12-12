@@ -3,6 +3,7 @@ package dev.animeflow.data
 import java.io.IOException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -41,6 +42,23 @@ class SourceResolverTest {
         advanceUntilIdle(); task.await()
         assertEquals(setOf("fast", "slow"), found.map { it.provider }.toSet())
         assertEquals(1, fast.extractions)
+    }
+
+    @Test fun directResumeTakesAnExactEpisodeWithoutWaitingForTheWholeScan() = runTest {
+        val resolver = resolver(StandardTestDispatcher(testScheduler), Adapter("a"))
+        val title = ProviderTitle("slug", "Title", "", 2026, 100, "a")
+        val discovery = MutableStateFlow(SourceDiscoveryState(loading = true))
+        val lookup = async { resolver.resumeEpisode(anime, 1, discovery) }
+        runCurrent()
+        assertFalse(lookup.isCompleted)
+        discovery.value = SourceDiscoveryState(listOf(title), loading = true)
+        runCurrent()
+        assertTrue(lookup.isCompleted)
+        assertEquals(StreamOwner(title, Episode(1, "ep1", "One")), lookup.await())
+        discovery.value = SourceDiscoveryState(listOf(title))
+        assertNull(resolver.resumeEpisode(anime, 2, discovery))
+        discovery.value = SourceDiscoveryState(listOf(title.copy(year = 2025)))
+        assertNull(resolver.resumeEpisode(anime, 1, discovery))
     }
     @Test fun failedProviderDoesNotHideWorkingIndependentProvider() = runTest {
         val broken = Adapter("broken").apply { error = IOException("offline") }

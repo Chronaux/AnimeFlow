@@ -38,6 +38,7 @@ fun AnimeFlowApp() {
         initializer { AppViewModel(createSavedStateHandle(), container) }
     })
     val navigation by appModel.navigation.collectAsStateWithLifecycle()
+    val resuming by appModel.resuming.collectAsStateWithLifecycle()
     val page = navigation.page
     val mini = navigation.mini != null
     val store = container.store
@@ -77,6 +78,17 @@ fun AnimeFlowApp() {
     var updateCheckRequest by remember { mutableIntStateOf(0) }
     val goBack = { appModel.back() }
     BackHandler(page !is Page.Home, onBack = goBack)
+    resuming?.let { anime ->
+        BackHandler(onBack = appModel::cancelResume)
+        // Avoid flashing a dialog when the episode list is already cached.
+        var waiting by remember(anime.id) { mutableStateOf(false) }
+        LaunchedEffect(anime.id) { kotlinx.coroutines.delay(300); waiting = true }
+        if (waiting) AlertDialog(onDismissRequest = appModel::cancelResume,
+            title = { Text(anime.title, maxLines = 2) },
+            text = { LoadingSection("Ищем серию…") },
+            confirmButton = { TextButton(onClick = appModel::cancelResume) { Text("Отмена") } },
+            dismissButton = { TextButton(onClick = { appModel.open(anime) }) { Text("К тайтлу") } })
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(page, mini, lifecycleOwner) {
         fun updateBrowsing() = manager.setBrowsing(
@@ -117,7 +129,7 @@ fun AnimeFlowApp() {
                             initializer { CatalogViewModel(createSavedStateHandle(), repo, false, container.metrics) }
                         })
                         HomePage(content, homeModel, store, manager,
-                            onOpen = appModel::open,
+                            onOpen = appModel::open, onResume = appModel::resume,
                             onCheckUpdates = { updateCheckRequest++ })
                     }
                     Page.Search -> savedPages.SaveableStateProvider("search") {
@@ -150,6 +162,6 @@ fun AnimeFlowApp() {
             }
         }
     }
-    UpdatePromptHost(updateCheckRequest, automaticPromptAllowed = navigation.player == null)
+    UpdatePromptHost(updateCheckRequest, automaticPromptAllowed = navigation.player == null && resuming == null)
 }
 
