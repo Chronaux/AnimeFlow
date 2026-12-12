@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -95,8 +97,9 @@ internal fun PlayerChrome(
     val latestSeek by rememberUpdatedState(onSeek)
     val latestInteraction by rememberUpdatedState(onInteraction)
     val latestScrubbing by rememberUpdatedState(onScrubbing)
-    Box(modifier.displayCutoutPadding().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .6f),
-        Color.Black.copy(alpha = .08f), Color.Black.copy(alpha = .8f))))) {
+    Box(modifier.displayCutoutPadding().background(Brush.verticalGradient(
+        0f to Color.Black.copy(.76f), .22f to Color.Black.copy(.58f), .5f to Color.Black.copy(.08f),
+        .78f to Color.Black.copy(.58f), 1f to Color.Black.copy(.82f)))) {
         Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (!fullscreen && onMinimize != null)
@@ -154,7 +157,7 @@ internal fun PlayerChrome(
                 if (state.buffering) Text("Буферизация…", color = Color.White.copy(alpha = .8f), fontSize = 11.sp)
                 else {
                     if (fullscreen && onEpisodes != null) TextButton(onClick = { onInteraction(); onEpisodes() }) {
-                        Icon(Icons.Default.PlaylistPlay, null, tint = Color.White)
+                        Icon(Icons.AutoMirrored.Filled.PlaylistPlay, null, tint = Color.White)
                         Text("Серии", color = Color.White)
                     }
                     if (onServers != null) TextButton(onClick = { onInteraction(); onServers() }) {
@@ -317,7 +320,7 @@ internal fun PlayerGestureSurface(canSeek: Boolean, onTap: () -> Unit, onSkip: (
             Row(Modifier.align(if (left) Alignment.CenterStart else Alignment.CenterEnd)
                 .padding(horizontal = 24.dp).background(OnVideo, CircleShape)
                 .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (left) Icons.Default.BrightnessMedium else Icons.Default.VolumeUp, null, tint = Color.White)
+                Icon(if (left) Icons.Default.BrightnessMedium else Icons.AutoMirrored.Filled.VolumeUp, null, tint = Color.White)
                 Text("  ${(value * 100).toInt()}%", color = Color.White)
             }
         }

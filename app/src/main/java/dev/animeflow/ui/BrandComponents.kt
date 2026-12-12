@@ -11,6 +11,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -34,11 +36,12 @@ internal fun FlowMark(modifier: Modifier = Modifier) {
 internal fun Wordmark(modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FlowMark(Modifier.size(39.dp, 30.dp))
+        val wordmarkSize = (24f / LocalDensity.current.fontScale.coerceAtLeast(1f)).sp
         Text(buildAnnotatedString {
             append("Anime")
             withStyle(SpanStyle(color = Accent)) { append("Flow") }
         }, color = Ink, fontWeight = FontWeight.ExtraBold, fontStyle = FontStyle.Italic,
-            fontSize = 24.sp, lineHeight = 30.sp, letterSpacing = (-.9).sp, maxLines = 1,
+            fontSize = wordmarkSize, lineHeight = wordmarkSize * 1.25f, letterSpacing = wordmarkSize * -.036f, maxLines = 1,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 3.dp))
     }
 }
@@ -84,6 +87,20 @@ internal fun FlowTitle(title: String, modifier: Modifier = Modifier, count: Int?
         if (count != null) Text(count.toString(), color = Iris, style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.background(Indigo.copy(.14f), RadiusSmall).padding(horizontal = 8.dp, vertical = 2.dp))
     }
+}
+
+@Composable
+internal fun FlowTabs(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    val state = rememberScrollState()
+    Row(modifier.drawWithContent {
+        drawContent()
+        val edge = 26.dp.toPx().coerceAtMost(size.width / 2)
+        if (edge > 0 && state.canScrollBackward) drawRect(
+            Brush.horizontalGradient(listOf(PageBg, Color.Transparent), endX = edge))
+        if (edge > 0 && state.canScrollForward) drawRect(
+            Brush.horizontalGradient(listOf(Color.Transparent, PageBg), startX = size.width - edge, endX = size.width))
+    }.horizontalScroll(state).padding(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically, content = content)
 }
 
 @Composable

@@ -6,7 +6,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -14,7 +13,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,8 +47,7 @@ internal fun FavoritesPage(modifier: Modifier, model: LibraryViewModel,
             Text("Библиотека", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
             LibraryTools(model, snapshot, sort) { sort = it }
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FlowTabs(Modifier.fillMaxWidth()) {
             (listOf("Избранное", "История") + Shelf.entries.map { it.label }).forEach { option ->
                 FlowTab(option, tab == option) { model.select(option) }
             }

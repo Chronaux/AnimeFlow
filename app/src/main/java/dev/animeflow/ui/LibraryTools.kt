@@ -7,6 +7,9 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -59,7 +62,7 @@ internal fun LibraryTools(model: LibraryViewModel, snapshot: WatchSnapshot, sort
         }) { ok -> message(if (ok) "Библиотека восстановлена" else "Ошибка чтения или неверный формат копии") }
     }
     Box {
-        FlowTool(Icons.Default.Sort, "Сортировка", { sorting = true }, sort != 0)
+        FlowTool(Icons.AutoMirrored.Filled.Sort, "Сортировка", { sorting = true }, sort != 0)
         DropdownMenu(expanded = sorting, onDismissRequest = { sorting = false }) {
             listOf("По умолчанию", "По названию", "По моей оценке").forEachIndexed { index, label ->
                 DropdownMenuItem(text = { Text(label) }, onClick = { onSort(index); sorting = false },
@@ -145,7 +148,7 @@ internal fun ShelfControl(anime: Anime, store: WatchStore, snapshot: WatchSnapsh
     val shelf = snapshot.shelf(anime.id)
     val rating = snapshot.profile.ratings[anime.id]
     TextButton(onClick = { open = true }) {
-        Icon(if (shelf != null) Icons.Default.PlaylistAddCheck else Icons.Default.PlaylistAdd, null, tint = Iris)
+        Icon(if (shelf != null) Icons.AutoMirrored.Filled.PlaylistAddCheck else Icons.AutoMirrored.Filled.PlaylistAdd, null, tint = Iris)
         Spacer(Modifier.width(8.dp))
         Text((shelf?.label ?: "В библиотеку") + (rating?.let { "  ·  ★ $it/10" } ?: "  ·  Оценить"), color = Iris)
     }

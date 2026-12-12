@@ -120,8 +120,7 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
         if (!searchMode) {
             val count = listOfNotNull(genre, year, statusFilter.takeUnless { it == "Любой статус" }).size
             Row(Modifier.fillMaxWidth().padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowTabs(Modifier.weight(1f)) {
                     listOf("Тренды", "Популярное", "В этом сезоне", "Недавно завершились").forEach { option ->
                         FlowTab(option, sort == option) {
                             model.filters { it.copy(sort = option, statusLabel = "Любой статус", yearLabel = "Все годы") }
@@ -187,6 +186,7 @@ internal fun HomePage(modifier: Modifier, model: CatalogViewModel, store: WatchS
         }
     }
     if (filterSheet && !searchMode) ModalBottomSheet(onDismissRequest = { filterSheet = false },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = SurfaceOne, contentColor = Ink, shape = SheetShape) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -347,10 +347,13 @@ private fun TitleFacts(anime: Anime) {
 internal fun FeaturedTitle(anime: Anime, favorite: Boolean, onOpen: () -> Unit, onSave: () -> Unit) {
     Box(Modifier.fillMaxWidth().clip(RadiusLarge).background(SurfaceOne)
         .clickable(onClickLabel = "Открыть ${anime.title}", onClick = onOpen)) {
-        AsyncImage(model = anime.banner, contentDescription = null, contentScale = ContentScale.Crop,
-            modifier = Modifier.matchParentSize())
-        Box(Modifier.matchParentSize().background(Brush.verticalGradient(
-            0f to PageBg.copy(.12f), .31f to Color.Transparent, .63f to SurfaceOne.copy(.84f), .88f to SurfaceOne)))
+        // Keep a dark base under the title even when it wraps at large font scales.
+        Box(Modifier.fillMaxWidth().height(170.dp)) {
+            AsyncImage(model = anime.banner, contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                0f to PageBg.copy(.12f), .33f to Color.Transparent, .63f to SurfaceOne.copy(.80f), 1f to SurfaceOne)))
+        }
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 anime.rating?.let { RatingLabel(it, Modifier.background(OnVideo, RadiusSmall)
@@ -380,8 +383,8 @@ private fun SearchStart(history: List<String>, onChoose: (String) -> Unit, onCle
     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Box(Modifier.fillMaxWidth().clip(RadiusLarge)
             .background(Brush.linearGradient(listOf(Selection, SurfaceOne, SurfaceTwo)))) {
-            FlowWaves(Modifier.align(Alignment.BottomEnd).fillMaxWidth(.7f).height(84.dp))
-            Text("Что хотите посмотреть?", modifier = Modifier.padding(start = 20.dp, end = 92.dp, top = 25.dp, bottom = 36.dp),
+            FlowWaves(Modifier.align(Alignment.BottomEnd).fillMaxWidth(.76f).height(52.dp))
+            Text("Что хотите посмотреть?", modifier = Modifier.padding(start = 20.dp, end = 18.dp, top = 19.dp, bottom = 46.dp),
                 style = MaterialTheme.typography.headlineSmall, color = Ink)
         }
         if (history.isNotEmpty()) {

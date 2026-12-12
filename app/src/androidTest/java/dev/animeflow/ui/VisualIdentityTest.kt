@@ -39,7 +39,22 @@ class VisualIdentityTest {
                 val color = context.getColor(id)
                 assertTrue("Missing launcher colour $id", pixels.count { it == color } > 100)
             }
-            if (Build.VERSION.SDK_INT >= 33) assertNotNull(icon.monochrome)
+            if (Build.VERSION.SDK_INT >= 33) {
+                val layer = requireNotNull(icon.monochrome)
+                val mask = Bitmap.createBitmap(432, 432, Bitmap.Config.ARGB_8888)
+                try {
+                    layer.setBounds(0, 0, mask.width, mask.height)
+                    layer.draw(Canvas(mask))
+                    // The play triangle is cut through the opaque ribbon.
+                    assertEquals(0, mask.getPixel(248, 208) ushr 24)
+                    assertEquals(255, mask.getPixel(216, 224) ushr 24)
+                    File(dir, "launcher-monochrome.png").outputStream().use {
+                        mask.compress(Bitmap.CompressFormat.PNG, 100, it)
+                    }
+                } finally {
+                    mask.recycle()
+                }
+            }
         } finally {
             bitmap.recycle()
         }

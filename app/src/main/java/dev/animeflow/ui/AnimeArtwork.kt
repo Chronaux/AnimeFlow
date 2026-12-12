@@ -2,7 +2,6 @@ package dev.animeflow.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,7 +25,7 @@ internal fun AnimeWideArtwork(anime: Anime, modifier: Modifier = Modifier) {
     val poster = anime.cover.takeIf { it.isNotBlank() }
     Box(modifier.background(SurfaceOne), contentAlignment = Alignment.Center) {
         if (banner == null && poster == null) {
-            FlowWaves(Modifier.fillMaxSize())
+            FlowWaves(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.29f))
             FlowMark(Modifier.size(62.dp, 48.dp))
         }
         if (banner != null) {
@@ -64,7 +63,7 @@ internal fun AnimePoster(anime: Anime, modifier: Modifier = Modifier) {
     val artwork = choices.getOrNull(index)
     Box(modifier.aspectRatio(2f / 3f).clip(RadiusSmall).background(SurfaceTwo), contentAlignment = Alignment.Center) {
         if (artwork == null) {
-            FlowWaves(Modifier.fillMaxWidth().fillMaxHeight(.46f))
+            FlowWaves(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.32f))
             FlowMark(Modifier.fillMaxWidth(.39f).aspectRatio(4f / 3f))
         } else AsyncImage(
             model = remember(context, artwork) { ImageRequest.Builder(context).data(artwork).crossfade(160).build() },

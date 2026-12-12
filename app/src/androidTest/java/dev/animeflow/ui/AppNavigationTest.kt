@@ -53,6 +53,14 @@ class AppNavigationTest {
         }
         screenshot("app-grid")
         compose.onNodeWithContentDescription("Показать ленту").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("Показать сетку").fetchSemanticsNodes().isNotEmpty()
+        }
+        screenshot("home-restored", fullWindow = true)
+        compose.onNodeWithContentDescription("Фильтры").performClick()
+        compose.onNodeWithText("Показать результаты").assertIsDisplayed()
+        screenshot("catalog-filters", fullWindow = true)
+        compose.onNodeWithText("Показать результаты").performClick()
     }
     @Test fun searchQueryAndLibraryTabSurviveActivityRecreation() {
         compose.waitUntil(timeoutMillis = 15_000) {
