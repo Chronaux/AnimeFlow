@@ -1,6 +1,12 @@
 name: Publish Android Update
 
 on:
+  # Automatically publish only after the regular main-branch CI has passed.
+  workflow_run:
+    workflows: ["Build Android APK"]
+    types: [completed]
+    branches: [main]
+  # Retain a manual entry point for the initial release or recovery.
   workflow_dispatch:
     inputs:
       release_notes:
@@ -18,10 +24,12 @@ concurrency:
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Check required GitHub secrets and recover signing key
         env:
@@ -99,20 +107,29 @@ jobs:
           path: dist/AnimeFlow-*.apk
           if-no-files-found: error
 
-      - name: Publish immutable release and update public manifest
+      - name: Publish new version and update public manifest
         env:
           GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
           VERSION_CODE: ${{ steps.metadata.outputs.version_code }}
           VERSION_NAME: ${{ steps.metadata.outputs.version_name }}
           SHA256: ${{ steps.metadata.outputs.sha256 }}
-          NOTES: ${{ inputs.release_notes }}
+          NOTES: ${{ github.event_name == 'workflow_dispatch' && inputs.release_notes || github.event.workflow_run.head_commit.message || 'Bug fixes and improvements' }}
         shell: bash
         run: |
           set -euo pipefail
           TARGET="Chronaux/AnimeFlow-Updates"
           TAG="v$VERSION_NAME"
+          CURRENT_CODE="$(gh api "repos/$TARGET/contents/latest.json" --jq '.content' | base64 --decode | jq -r '.versionCode')"
+          if (( VERSION_CODE < CURRENT_CODE )); then
+            echo "::error::Refusing to publish versionCode $VERSION_CODE; latest.json is already at $CURRENT_CODE."
+            exit 1
+          fi
+          if (( VERSION_CODE == CURRENT_CODE )); then
+            echo "versionCode $VERSION_CODE is already published; no update needed." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if gh release view "$TAG" --repo "$TARGET" >/dev/null 2>&1; then
-            echo "::error::Release $TAG already exists. Increase versionCode and versionName."
+            echo "::error::Release $TAG already exists but latest.json has an older versionCode. Resolve the partial release before retrying."
             exit 1
           fi
           NOTES="${NOTES:-Bug fixes and improvements}"
